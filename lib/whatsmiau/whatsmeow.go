@@ -29,6 +29,8 @@ import (
 )
 
 type Whatsmiau struct {
+	bindings           *deviceBindings
+	clientBindings     sync.Map // live client -> immutable reservation receipt
 	clients            *xsync.Map[string, *whatsmeow.Client]
 	callClients        *xsync.Map[string, *meowcaller.Client]
 	callBridges        *xsync.Map[string, *callBridge]
@@ -96,6 +98,9 @@ func (s *Whatsmiau) storeClient(id string, client *whatsmeow.Client) {
 }
 
 func (s *Whatsmiau) deleteClient(id string) {
+	if c, ok := s.clients.Load(id); ok {
+		s.clientBindings.Delete(c)
+	}
 	s.removeCallClient(id)
 	s.clients.Delete(id)
 }
@@ -114,17 +119,26 @@ func LoadMiau(ctx context.Context, container *sqlstore.Container) {
 	}
 
 	repo := instances.NewRedis(services.Redis())
+	bindings, err := openBindings(ctx, repo)
+	if err != nil {
+		panic("device binding registry unavailable")
+	}
 	instanceList, err := repo.List(ctx, "")
 	if err != nil {
 		zap.L().Fatal("failed to list instances", zap.Error(err))
 	}
 
+	ambiguous := make(map[string]bool)
 	instanceByRemoteJid := make(map[string]models.Instance)
 	for _, inst := range instanceList {
 		if len(inst.RemoteJID) <= 0 {
 			continue
 		}
 
+		if previous, exists := instanceByRemoteJid[inst.RemoteJID]; exists && previous.ID != inst.ID {
+			ambiguous[inst.RemoteJID] = true
+			bindingAlert("ambiguous_device", inst.Generation)
+		}
 		instanceByRemoteJid[inst.RemoteJID] = inst
 	}
 
@@ -134,15 +148,39 @@ func LoadMiau(ctx context.Context, container *sqlstore.Container) {
 
 	clientLog := waLog.Stdout("Client", level, false)
 	clientsToConnect := make([]*whatsmeow.Client, 0, len(deviceStore))
+	proofs := make(map[*whatsmeow.Client]models.WebhookBinding)
+	saved, err := bindings.savedBindings(ctx)
+	if err != nil {
+		panic("cannot read saved device bindings")
+	}
 	for _, device := range deviceStore {
 		client := newWhatsmeowClient(device, clientLog)
 		if client.Store.ID == nil {
-			zap.L().Error("device without id on db", zap.Any("device", device))
+			zap.L().Error("device without id on db")
 			continue
 		}
 
 		instanceFound, ok := instanceByRemoteJid[client.Store.ID.String()]
-		if ok {
+		if ok && !ambiguous[client.Store.ID.String()] {
+			current := &instanceFound
+			if !bindings.shared && current.Generation == "" {
+				current, err = repo.Versioned(ctx, instanceFound.ID)
+				if err != nil {
+					panic("cannot version saved instance")
+				}
+				if current.RemoteJID != device.ID.String() {
+					bindingAlert("restore_mismatch", current.Generation)
+					continue
+				}
+			}
+			proof, e := bindings.restoreSaved(ctx, current, device, saved)
+			if errors.Is(e, ErrDeviceConflict) {
+				continue
+			}
+			if e != nil {
+				panic("cannot verify saved device binding")
+			}
+			proofs[client] = proof
 			configProxy(client, instanceFound.ID, instanceFound.InstanceProxy)
 			if env.Env.CallsEnabled {
 				callClients.Store(instanceFound.ID, newCallClient(client))
@@ -152,30 +190,8 @@ func LoadMiau(ctx context.Context, container *sqlstore.Container) {
 			continue
 		}
 
-		if err := client.Logout(context.TODO()); err != nil {
-			jid := ""
-			if client.Store != nil && client.Store.ID != nil {
-				jid = client.Store.ID.String()
-			}
-			zap.L().Error("failed to logout", zap.Error(err), zap.String("jid", jid))
-		}
-		client.Disconnect()
-		if client.Store != nil && client.Store.ID != nil {
-			if err := client.Store.Delete(context.Background()); err != nil {
-				zap.L().Error("failed to delete device", zap.Error(err))
-			}
-		}
+		// Unassigned and ambiguous devices retain their saved credentials.
 	}
-
-	runLoadMiauTasks(clientsToConnect, func(client *whatsmeow.Client) {
-		if err := client.Connect(); err != nil {
-			jid := ""
-			if client.Store != nil && client.Store.ID != nil {
-				jid = client.Store.ID.String()
-			}
-			zap.L().Error("failed to connect connected device", zap.Error(err), zap.String("jid", jid))
-		}
-	})
 
 	storage, err := filestorage.New(ctx, env.Env)
 	if err != nil {
@@ -183,6 +199,7 @@ func LoadMiau(ctx context.Context, container *sqlstore.Container) {
 	}
 
 	instance = &Whatsmiau{
+		bindings:           bindings,
 		clients:            clients,
 		callClients:        callClients,
 		callBridges:        callBridges,
@@ -209,21 +226,31 @@ func LoadMiau(ctx context.Context, container *sqlstore.Container) {
 		syncLocks:         xsync.NewMap[string, *sync.Mutex](),
 	}
 
+	for client, proof := range proofs {
+		instance.clientBindings.Store(client, proof)
+	}
 	go instance.startEmitter()
 
 	clients.Range(func(id string, client *whatsmeow.Client) bool {
-		// Store.ID can become nil between Connect() above and this Range when the
-		// server sends a logout/conflict event during the async connect.
 		jid := ""
 		if client.Store != nil && client.Store.ID != nil {
 			jid = client.Store.ID.String()
 		}
-		zap.L().Info("stating event handler", zap.String("id", id), zap.String("jid", jid))
+		zap.L().Info("starting event handler", zap.String("id", id), zap.String("jid", jid))
 		client.AddEventHandler(instance.handleClient(id, client))
 		if callClient, ok := callClients.Load(id); ok {
 			instance.attachIncomingCallHandler(id, callClient)
 		}
 		return true
+	})
+	runLoadMiauTasks(clientsToConnect, func(client *whatsmeow.Client) {
+		if err := client.Connect(); err != nil {
+			jid := ""
+			if client.Store != nil && client.Store.ID != nil {
+				jid = client.Store.ID.String()
+			}
+			zap.L().Error("failed to connect connected device", zap.Error(err), zap.String("jid", jid))
+		}
 	})
 
 }
@@ -290,7 +317,7 @@ func (s *Whatsmiau) resetIfConnectMethodChanged(ctx context.Context, id, phoneNu
 	if !ok {
 		return
 	}
-	if client.IsLoggedIn() {
+	if client.IsLoggedIn() || s.hasSomeDevice(client) {
 		return
 	}
 
@@ -303,10 +330,8 @@ func (s *Whatsmiau) resetIfConnectMethodChanged(ctx context.Context, id, phoneNu
 	// Closing the client also closes its QR channel, which unblocks the
 	// observer goroutine and lets its deferred cleanup run.
 	client.Disconnect()
-	if err := s.deleteDeviceIfExists(ctx, client); err != nil {
-		zap.L().Error("failed to delete device on method change", zap.String("id", id), zap.Error(err))
-	}
-	s.clients.Delete(id)
+	s.cancelPendingPair(id, client)
+	s.deleteClient(id)
 	s.qrCache.Delete(id)
 	s.pairingCache.Delete(id)
 	s.pairingErrorCache.Delete(id)
@@ -408,6 +433,31 @@ func (s *Whatsmiau) generateClient(ctx context.Context, id string) (*whatsmeow.C
 		device := s.container.NewDevice()
 
 		client = newWhatsmeowClient(device, s.logger)
+		if s.bindings != nil {
+			i, e := s.bindings.instances.Versioned(ctx, id)
+			if e != nil {
+				return nil, e
+			}
+			// A persisted session skipped at restore must not silently enter QR mode.
+			if i.RemoteJID != "" {
+				jid, e := types.ParseJID(i.RemoteJID)
+				if e != nil {
+					return nil, e
+				}
+				saved, e := s.container.GetDevice(ctx, jid)
+				if e != nil {
+					return nil, e
+				}
+				if saved != nil {
+					return nil, ErrDeviceConflict
+				}
+			}
+			if e = s.recoverPendingPair(ctx, i); e != nil {
+				return nil, e
+			}
+			s.installPairGuard(id, i.Generation, client)
+			s.clientBindings.Store(client, models.WebhookBinding{InstanceID: id, Generation: i.Generation})
+		}
 
 		if inst := s.getInstanceCached(id); inst != nil && inst.SyncFullHistory {
 			setHistorySyncPayload(client)
@@ -493,10 +543,15 @@ func (s *Whatsmiau) observeConnection(client *whatsmeow.Client, id string, phone
 		select {
 		case <-ctx.Done(): // QR code expiration
 			zap.L().Debug("context ", zap.String("id", id), zap.Error(ctx.Err()))
-			if err := s.deleteDeviceIfExists(context.TODO(), client); err != nil {
-				zap.L().Error("failed to hard logout", zap.String("id", id), zap.Error(err))
+			// A cancelled observer cannot unlink a saved or replacement device.
+			lock, _ := s.lockConnection.LoadOrStore(id, &sync.Mutex{})
+			lock.Lock()
+			if current, ok := s.clients.Load(id); ok && current == client && !s.hasSomeDevice(client) {
+				client.Disconnect()
+				s.cancelPendingPair(id, client)
+				s.deleteClient(id)
 			}
-			s.deleteClient(id)
+			lock.Unlock()
 			return
 		case evt, ok := <-qrChan:
 			if !ok || evt.Event == "error" || evt.Event == "timeout" { // closed qr chan
@@ -507,7 +562,14 @@ func (s *Whatsmiau) observeConnection(client *whatsmeow.Client, id string, phone
 			zap.L().Debug("received QR channel event", zap.String("id", id), zap.Any("evt", evt))
 			if evt.Event == "code" {
 				if !emittedConnecting {
-					s.emitConnectionUpdate(id, "connecting", 0)
+					if s.bindings == nil {
+						s.emitConnectionUpdate(id, "connecting", 0)
+					} else if v, ok := s.clientBindings.Load(client); ok {
+						i, err := s.deliveryInstance(v.(models.WebhookBinding))
+						if err == nil && i.Webhook.Enabled != nil && *i.Webhook.Enabled {
+							s.handleConnectionUpdateEvent(id, i, "connecting", 0, enabledWebhookEvents(i.Webhook))
+						}
+					}
 					emittedConnecting = true
 				}
 				s.qrCache.Store(id, evt.Code)
@@ -534,12 +596,10 @@ func (s *Whatsmiau) observeConnection(client *whatsmeow.Client, id string, phone
 				}
 
 				zap.L().Info("device connected successfully", zap.String("id", id))
-				client.RemoveEventHandlers()
-				client.AddEventHandler(s.handleClient(id, client))
-				if _, err := s.repo.Update(context.Background(), id, &models.Instance{
-					RemoteJID: client.Store.ID.String(),
-				}); err != nil {
-					zap.L().Error("failed to update instance after login", zap.Error(err))
+				if err := s.finishPair(id, client); err != nil {
+					bindingAlert("pair_unconfirmed", "")
+					client.Disconnect()
+					return
 				}
 				s.qrCache.Delete(id)
 				s.pairingCache.Delete(id)
@@ -669,14 +729,47 @@ func (s *Whatsmiau) logoutUnlocked(ctx context.Context, id string) error {
 
 	client, ok := s.clients.Load(id)
 	if !ok {
+		if s.bindings != nil {
+			return s.logoutSaved(ctx, id)
+		}
 		zap.L().Warn("logout: client does not exist", zap.String("id", id))
 		return nil
 	}
 
-	s.deleteClient(id)
+	proof, hasProof := s.clientBindings.Load(client)
+	if s.bindings != nil {
+		if !hasProof {
+			return ErrDeviceConflict
+		}
+		p := proof.(models.WebhookBinding)
+		current, err := s.bindings.instances.Exact(ctx, id)
+		if err != nil {
+			return err
+		}
+		if current.Generation != p.Generation {
+			return ErrDeviceConflict
+		}
+		if p.Device != "" {
+			receipt, _, err := s.bindings.owned(ctx, current)
+			if err != nil {
+				return err
+			}
+			if receipt != p || (current.RemoteJID != p.Device && current.RemoteJID != "") {
+				return ErrDeviceConflict
+			}
+		} else if client.Store != nil && client.Store.ID != nil {
+			return ErrDeviceConflict
+		}
+	}
 	if err := s.deleteDeviceIfExists(ctx, client); err != nil {
 		return err
 	}
+	if hasProof && s.bindings != nil {
+		if err := s.unlinkBinding(ctx, proof.(models.WebhookBinding)); err != nil {
+			return err
+		}
+	}
+	s.deleteClient(id)
 	return nil
 }
 
@@ -688,8 +781,19 @@ func (s *Whatsmiau) Delete(ctx context.Context, id string) error {
 	lock.Lock()
 	defer lock.Unlock()
 
+	var generation string
+	if s.bindings != nil {
+		i, err := s.bindings.instances.Versioned(ctx, id)
+		if err != nil {
+			return err
+		}
+		generation = i.Generation
+	}
 	if err := s.logoutUnlocked(ctx, id); err != nil {
 		return err
+	}
+	if s.bindings != nil {
+		return s.bindings.instances.DeleteVersion(ctx, id, generation, false)
 	}
 	return s.repo.Delete(ctx, id)
 }
@@ -734,21 +838,7 @@ func (s *Whatsmiau) Restart(ctx context.Context, id string) error {
 	}
 	instance := &instances[0]
 
-	// Clean up existing client
 	oldClient, hadClient := s.clients.Load(id)
-	if hadClient {
-		oldClient.RemoveEventHandlers()
-		oldClient.Disconnect()
-		s.deleteClient(id)
-	}
-
-	// Clear caches
-	s.qrCache.Delete(id)
-	s.pairingCache.Delete(id)
-	s.pairingErrorCache.Delete(id)
-	s.observerRunning.Delete(id)
-	s.instanceCache.Delete(id)
-
 	// Find device: old client's Store, or scan SQL store
 	var device *store.Device
 	if hadClient && oldClient.Store != nil && oldClient.Store.ID != nil {
@@ -768,7 +858,39 @@ func (s *Whatsmiau) Restart(ctx context.Context, id string) error {
 		return fmt.Errorf("instance %s has no saved session — connect via QR code first", id)
 	}
 
+	var proof models.WebhookBinding
+	if s.bindings != nil {
+		current, e := s.bindings.instances.Versioned(ctx, id)
+		if e != nil {
+			return e
+		}
+		if device.ID == nil || current.RemoteJID != device.ID.String() {
+			return ErrDeviceConflict
+		}
+		proof, e = s.admitDevice(ctx, id, current.Generation, current.RemoteJID, device, "restore")
+		if e != nil {
+			return e
+		}
+	}
+	// Clean up existing client
+
+	if hadClient {
+		oldClient.RemoveEventHandlers()
+		oldClient.Disconnect()
+		s.deleteClient(id)
+	}
+
+	// Clear caches
+	s.qrCache.Delete(id)
+	s.pairingCache.Delete(id)
+	s.pairingErrorCache.Delete(id)
+	s.observerRunning.Delete(id)
+	s.instanceCache.Delete(id)
+
 	client := newWhatsmeowClient(device, s.logger)
+	if s.bindings != nil {
+		s.clientBindings.Store(client, proof)
+	}
 	configProxy(client, instance.ID, instance.InstanceProxy)
 	client.AddEventHandler(s.handleClient(id, client))
 	s.storeClient(id, client)

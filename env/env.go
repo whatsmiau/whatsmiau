@@ -16,9 +16,11 @@ type E struct {
 	RedisPassword string `env:"REDIS_PASSWORD"`
 	RedisTLS      bool   `env:"REDIS_TLS" envDefault:"false"`
 
-	ApiKey    string `env:"API_KEY" envDefault:""`
-	DBDialect string `env:"DIALECT_DB" envDefault:"sqlite3"`                   // sqlite3 or postgres
-	DBURL     string `env:"DB_URL" envDefault:"file:data.db?_foreign_keys=on"` // "postgres://<user>:<pass>@<host>:<port>/<DB>?sslmode=disable
+	BindingDBURL string `env:"DEVICE_BINDING_DB_URL"`
+	BindingScope string `env:"DEVICE_BINDING_SCOPE"`
+	ApiKey       string `env:"API_KEY" envDefault:""`
+	DBDialect    string `env:"DIALECT_DB" envDefault:"sqlite3"`                   // sqlite3 or postgres
+	DBURL        string `env:"DB_URL" envDefault:"file:data.db?_foreign_keys=on"` // "postgres://<user>:<pass>@<host>:<port>/<DB>?sslmode=disable
 
 	GCSEnabled bool   `env:"GCS_ENABLED" envDefault:"false"`
 	GCSBucket  string `env:"GCS_BUCKET" envDefault:"whatsmiau"`

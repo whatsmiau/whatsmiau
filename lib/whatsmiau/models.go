@@ -33,6 +33,8 @@ type WookEvent[data any] struct {
 	Progress    *int      `json:"progress,omitempty"`
 }
 
+func (e *WookEvent[data]) routingIdentity() (string, Wook) { return e.Instance, e.Event }
+
 type WookMessageData struct {
 	Key              *WookKey                               `json:"key,omitempty"`
 	PushName         string                                 `json:"pushName,omitempty"`

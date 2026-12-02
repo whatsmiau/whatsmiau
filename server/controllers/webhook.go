@@ -1,6 +1,7 @@
 package controllers
 
 import (
+	"context"
 	"errors"
 	"net/http"
 
@@ -27,6 +28,26 @@ func NewWebhooks(repository interfaces.InstanceRepository, whatsmiau *whatsmiau.
 		whatsmiau: whatsmiau,
 		validate:  validator.New(),
 	}
+}
+
+// Single-instance webhook operations use literal IDs even when listing supports patterns.
+func webhookInstance(ctx context.Context, repo interfaces.InstanceRepository, id string, writing bool) (*models.Instance, error) {
+	if r, ok := repo.(*instances.RedisInstance); ok {
+		if writing {
+			return r.Versioned(ctx, id)
+		}
+		return r.Exact(ctx, id)
+	}
+	rows, err := repo.List(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	for n := range rows {
+		if rows[n].ID == id {
+			return &rows[n], nil
+		}
+	}
+	return nil, instances.ErrorNotFound
 }
 
 // Set configures outbound webhook delivery for an instance.
@@ -57,20 +78,20 @@ func (s *Webhook) Set(ctx echo.Context) error {
 
 	c := ctx.Request().Context()
 
-	stored, err := s.repo.List(c, request.InstanceID)
+	stored, err := webhookInstance(c, s.repo, request.InstanceID, true)
+	if errors.Is(err, instances.ErrorNotFound) {
+		return utils.HTTPFail(ctx, http.StatusNotFound, err, "instance not found")
+	}
 	if err != nil {
 		zap.L().Error("failed to list instances", zap.Error(err))
 		return utils.HTTPFail(ctx, http.StatusInternalServerError, err, "failed to update webhook")
 	}
-	if len(stored) == 0 {
-		return utils.HTTPFail(ctx, http.StatusNotFound, instances.ErrorNotFound, "instance not found")
-	}
 
-	effectiveURL := stored[0].Webhook.Url
+	effectiveURL := stored.Webhook.Url
 	if request.Webhook.URL != "" {
 		effectiveURL = request.Webhook.URL
 	}
-	effectiveHeaders := stored[0].Webhook.Headers
+	effectiveHeaders := stored.Webhook.Headers
 	if request.Webhook.Headers != nil {
 		effectiveHeaders = request.Webhook.Headers
 	}
@@ -83,7 +104,8 @@ func (s *Webhook) Set(ctx echo.Context) error {
 	}
 
 	instance, err := s.repo.Update(c, request.InstanceID, &models.Instance{
-		ID: request.InstanceID,
+		ID:         request.InstanceID,
+		Generation: stored.Generation,
 		Webhook: models.InstanceWebhook{
 			Enabled: request.Webhook.Enabled,
 			Url:     request.Webhook.URL,
@@ -93,6 +115,9 @@ func (s *Webhook) Set(ctx echo.Context) error {
 		},
 	})
 	if err != nil {
+		if errors.Is(err, instances.ErrInstanceReplaced) {
+			return utils.HTTPFail(ctx, http.StatusConflict, err, "instance changed")
+		}
 		if errors.Is(err, instances.ErrorNotFound) {
 			return utils.HTTPFail(ctx, http.StatusNotFound, err, "instance not found")
 		}
@@ -129,17 +154,16 @@ func (s *Webhook) Find(ctx echo.Context) error {
 	}
 
 	c := ctx.Request().Context()
-	result, err := s.repo.List(c, request.InstanceID)
+	result, err := webhookInstance(c, s.repo, request.InstanceID, false)
+	if errors.Is(err, instances.ErrorNotFound) {
+		return utils.HTTPFail(ctx, http.StatusNotFound, err, "instance not found")
+	}
 	if err != nil {
 		zap.L().Error("failed to list instances", zap.Error(err))
 		return utils.HTTPFail(ctx, http.StatusInternalServerError, err, "failed to get instance")
 	}
 
-	if len(result) == 0 {
-		return utils.HTTPFail(ctx, http.StatusNotFound, instances.ErrorNotFound, "instance not found")
-	}
-
 	return ctx.JSON(http.StatusOK, dto.FindWebhookResponse{
-		Webhook: &result[0].Webhook,
+		Webhook: &result.Webhook,
 	})
 }

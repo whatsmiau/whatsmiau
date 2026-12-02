@@ -88,15 +88,25 @@ func (s *Instance) Create(ctx echo.Context) error {
 	}
 
 	c := ctx.Request().Context()
-	if err := s.repo.Create(c, request.Instance); err != nil {
+	resume := false
+	if err := s.repo.Create(c, request.Instance); errors.Is(err, instances.ErrorAlreadyExists) && request.Migration != nil {
+		resume = true
+	} else if err != nil {
 		zap.L().Error("failed to create instance", zap.Error(err))
 		return utils.HTTPFail(ctx, http.StatusInternalServerError, err, "failed to create instance")
 	}
 
 	// If migration data is present, import the Baileys session
 	if request.Migration != nil {
-		result, err := s.whatsmiau.Migrate(c, request.InstanceName, request.Migration.Creds, request.Migration.PreKeys)
+		generation := request.Instance.Generation
+		if resume {
+			generation = ""
+		}
+		result, err := s.whatsmiau.MigrateGeneration(c, request.InstanceName, generation, resume, request.Migration.Creds, request.Migration.PreKeys)
 		if err != nil {
+			if errors.Is(err, whatsmiau.ErrDeviceConflict) {
+				return utils.HTTPFail(ctx, http.StatusConflict, err, "device binding conflict")
+			}
 			zap.L().Error("failed to migrate instance", zap.Error(err))
 			return utils.HTTPFail(ctx, http.StatusInternalServerError, err, "failed to migrate instance")
 		}
@@ -174,21 +184,24 @@ func (s *Instance) Update(ctx echo.Context) error {
 	}
 
 	if request.Webhook.URL != "" {
-		stored, err := s.repo.List(c, request.ID)
+		stored, err := webhookInstance(c, s.repo, request.ID, true)
+		if errors.Is(err, instances.ErrorNotFound) {
+			return utils.HTTPFail(ctx, http.StatusNotFound, err, "instance not found")
+		}
 		if err != nil {
 			zap.L().Error("failed to list instances", zap.Error(err))
 			return utils.HTTPFail(ctx, http.StatusInternalServerError, err, "failed to update instance")
 		}
-		var storedHeaders map[string]string
-		if len(stored) > 0 {
-			storedHeaders = stored[0].Webhook.Headers
-		}
-		if err := validateWebhookHeaderTransport(request.Webhook.URL, storedHeaders); err != nil {
+		toUpdate.Generation = stored.Generation
+		if err := validateWebhookHeaderTransport(request.Webhook.URL, stored.Webhook.Headers); err != nil {
 			return utils.HTTPFail(ctx, http.StatusBadRequest, err, err.Error())
 		}
 	}
 
 	instance, err := s.repo.Update(c, request.ID, toUpdate)
+	if errors.Is(err, instances.ErrInstanceReplaced) {
+		return utils.HTTPFail(ctx, http.StatusConflict, err, "instance changed")
+	}
 	if err != nil {
 		if errors.Is(err, instances.ErrorNotFound) {
 			return utils.HTTPFail(ctx, http.StatusNotFound, err, "instance not found")
@@ -375,6 +388,9 @@ func (s *Instance) Connect(ctx echo.Context) error {
 
 	qrCode, pairingCode, pairingError, err := s.whatsmiau.Connect(c, request.ID, request.Number)
 	if err != nil {
+		if errors.Is(err, whatsmiau.ErrDeviceConflict) {
+			return utils.HTTPFail(ctx, http.StatusConflict, err, "device binding conflict")
+		}
 		if errors.Is(err, whatsmiau.ErrAwaitingConnection) {
 			return ctx.JSON(http.StatusOK, dto.ConnectInstanceResponse{
 				Connected: false,
@@ -443,6 +459,9 @@ func (s *Instance) ConnectQRBuffer(ctx echo.Context) error {
 
 	qrCode, _, _, err := s.whatsmiau.Connect(c, request.ID, "")
 	if err != nil {
+		if errors.Is(err, whatsmiau.ErrDeviceConflict) {
+			return utils.HTTPFail(ctx, http.StatusConflict, err, "device binding conflict")
+		}
 		if errors.Is(err, whatsmiau.ErrAwaitingQR) || errors.Is(err, whatsmiau.ErrAwaitingConnection) {
 			return ctx.NoContent(http.StatusOK)
 		}
@@ -612,6 +631,9 @@ func (s *Instance) Restart(ctx echo.Context) error {
 	}
 
 	if err := s.whatsmiau.Restart(c, request.ID); err != nil {
+		if errors.Is(err, whatsmiau.ErrDeviceConflict) {
+			return utils.HTTPFail(ctx, http.StatusConflict, err, "device binding conflict")
+		}
 		zap.L().Error("failed to restart instance", zap.Error(err))
 		return utils.HTTPFail(ctx, http.StatusInternalServerError, err, "failed to restart instance")
 	}

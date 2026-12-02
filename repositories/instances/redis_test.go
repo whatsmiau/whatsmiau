@@ -48,7 +48,10 @@ func (deleteBeforeConditionalSetHook) AfterProcess(context.Context, redis.Cmder)
 	return nil
 }
 
-func (deleteBeforeConditionalSetHook) BeforeProcessPipeline(ctx context.Context, _ []redis.Cmder) (context.Context, error) {
+func (h deleteBeforeConditionalSetHook) BeforeProcessPipeline(ctx context.Context, cmds []redis.Cmder) (context.Context, error) {
+	for _, cmd := range cmds {
+		h.BeforeProcess(ctx, cmd)
+	}
 	return ctx, nil
 }
 

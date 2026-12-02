@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sync"
 
@@ -83,6 +84,10 @@ type MigrateResult struct {
 }
 
 func (s *Whatsmiau) Migrate(ctx context.Context, instanceID string, credsRaw json.RawMessage, preKeys []dto.MigrationPreKey) (*MigrateResult, error) {
+	return s.MigrateGeneration(ctx, instanceID, "", false, credsRaw, preKeys)
+}
+
+func (s *Whatsmiau) MigrateGeneration(ctx context.Context, instanceID, generation string, resume bool, credsRaw json.RawMessage, preKeys []dto.MigrationPreKey) (*MigrateResult, error) {
 	var creds baileysCreds
 	if err := json.Unmarshal(credsRaw, &creds); err != nil {
 		return nil, fmt.Errorf("failed to parse creds: %w", err)
@@ -184,6 +189,45 @@ func (s *Whatsmiau) Migrate(ctx context.Context, instanceID string, credsRaw jso
 	lock.Lock()
 	defer lock.Unlock()
 
+	var proof models.WebhookBinding
+	var original *models.Instance
+	if s.bindings != nil {
+		original, err = s.bindings.instances.Versioned(ctx, instanceID)
+		if err != nil {
+			return nil, err
+		}
+		if generation != "" && generation != original.Generation {
+			return nil, ErrDeviceConflict
+		}
+		if resume {
+			previous, state, e := s.bindings.owned(ctx, original)
+			if e != nil && !errors.Is(e, sql.ErrNoRows) {
+				return nil, e
+			}
+			if e != nil || state != "import" || previous.Device != jid.String() {
+				return nil, ErrDeviceConflict
+			}
+		}
+		proof, err = s.admitDevice(ctx, instanceID, original.Generation, jid.String(), device, "import")
+		if err != nil {
+			if errors.Is(err, ErrDeviceConflict) {
+				bindingAlert("import_rejected", original.Generation)
+			}
+			if errors.Is(err, ErrDeviceConflict) && !resume && generation != "" {
+				if _, live := s.clients.Load(instanceID); !live {
+					if _, _, e := s.bindings.owned(ctx, original); errors.Is(e, sql.ErrNoRows) {
+						if e = s.bindings.instances.DeleteVersion(ctx, instanceID, generation, true); e != nil {
+							return nil, e
+						}
+					}
+				}
+			}
+			return nil, err
+		}
+		if err = s.bindings.instances.SetDevice(ctx, instanceID, original.Generation, original.RemoteJID, jid.String()); err != nil {
+			return nil, err
+		}
+	}
 	// Save device
 	if err := s.container.PutDevice(ctx, device); err != nil {
 		return nil, fmt.Errorf("failed to save device: %w", err)
@@ -195,19 +239,30 @@ func (s *Whatsmiau) Migrate(ctx context.Context, instanceID string, credsRaw jso
 	if len(preKeys) > 0 {
 		preKeysImported, err = s.importPreKeys(ctx, jid.String(), preKeys)
 		if err != nil {
-			zap.L().Error("migration: failed to import some pre-keys", zap.Error(err))
+			return nil, fmt.Errorf("import pre-keys: %w", err)
 		}
 	}
 
 	// Update instance remoteJID
-	if _, err := s.repo.Update(ctx, instanceID, &models.Instance{
-		RemoteJID: jid.String(),
-	}); err != nil {
-		zap.L().Error("migration: failed to update instance remoteJID", zap.Error(err))
+	if s.bindings == nil {
+		if _, err := s.repo.Update(ctx, instanceID, &models.Instance{
+			RemoteJID: jid.String(),
+		}); err != nil {
+			return nil, fmt.Errorf("persist migrated device: %w", err)
+		}
 	}
 
 	// Create client and connect
 	client := newWhatsmeowClient(device, s.logger)
+	if s.bindings != nil {
+		if err = s.bindings.activate(ctx, proof, "import"); err != nil {
+			return nil, err
+		}
+		if _, err = s.deliveryInstance(proof); err != nil {
+			return nil, err
+		}
+		s.clientBindings.Store(client, proof)
+	}
 	client.AddEventHandler(s.handleClient(instanceID, client))
 	s.storeClient(instanceID, client)
 
@@ -256,11 +311,11 @@ func (s *Whatsmiau) importPreKeys(ctx context.Context, jidStr string, preKeys []
 	imported := 0
 	for _, pk := range preKeys {
 		privBytes, err := base64.StdEncoding.DecodeString(pk.Private.Data)
-		if err != nil {
-			continue
+		if err != nil || len(privBytes) != 32 {
+			return 0, errors.New("invalid migration pre-key")
 		}
 		if _, err := stmt.ExecContext(ctx, jidStr, pk.KeyID, privBytes, true); err != nil {
-			continue
+			return 0, err
 		}
 		imported++
 	}

@@ -1,6 +1,7 @@
 package models
 
 type Instance struct {
+	Generation      string          `json:"-"`
 	ID              string          `json:"id,omitempty"`
 	RejectCall      *bool           `json:"rejectCall,omitempty"`
 	MsgCall         *string         `json:"msgCall,omitempty"`
@@ -23,9 +24,18 @@ type InstanceProxy struct {
 }
 
 type InstanceWebhook struct {
+	Binding *WebhookBinding   `json:"-"`
 	Enabled *bool             `json:"enabled,omitempty"`
 	Url     string            `json:"url,omitempty"`
 	Base64  *bool             `json:"base64,omitempty"`
 	Headers map[string]string `json:"headers,omitempty"`
 	Events  []string          `json:"events,omitempty"`
+}
+
+// WebhookBinding is local delivery metadata. It is never accepted from or sent to an HTTP caller.
+type WebhookBinding struct {
+	InstanceID string
+	Generation string
+	Device     string
+	Epoch      string
 }

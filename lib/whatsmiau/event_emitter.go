@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"strings"
@@ -19,6 +20,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/verbeux-ai/whatsmiau/env"
 	"github.com/verbeux-ai/whatsmiau/models"
+	"github.com/verbeux-ai/whatsmiau/repositories/instances"
 	"github.com/verbeux-ai/whatsmiau/services"
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waE2E"
@@ -30,6 +32,7 @@ import (
 )
 
 type emitter struct {
+	binding *models.WebhookBinding
 	url     string
 	headers map[string]string
 	data    any
@@ -103,6 +106,20 @@ func (s *Whatsmiau) startEmitter() {
 }
 
 func (s *Whatsmiau) processEmit(event emitter) {
+	var kind Wook
+	if s.bindings != nil {
+		envelope, ok := event.data.(interface{ routingIdentity() (string, Wook) })
+		if event.binding == nil || !ok {
+			bindingAlert("unbound_delivery", "")
+			return
+		}
+		var id string
+		id, kind = envelope.routingIdentity()
+		if id != event.binding.InstanceID || (event.binding.Device == "" && kind != WookConnectionUpdate) {
+			bindingAlert("source_mismatch", event.binding.Generation)
+			return
+		}
+	}
 	data, thumbnailsOmitted, err := marshalWebhookPayload(event.data)
 	if err != nil {
 		zap.L().Error("failed to marshal event", zap.Error(err))
@@ -124,6 +141,20 @@ func (s *Whatsmiau) processEmit(event emitter) {
 			backoff *= 2
 		}
 
+		if s.bindings != nil {
+			current, e := s.deliveryInstance(*event.binding)
+			if e != nil {
+				if errors.Is(e, ErrDeviceConflict) || errors.Is(e, instances.ErrorNotFound) {
+					bindingAlert("stale_delivery", event.binding.Generation)
+					return
+				}
+				zap.L().Error("webhook binding store unavailable")
+				continue
+			}
+			if current.Webhook.Url != event.url || !maps.Equal(current.Webhook.Headers, event.headers) || !enabledWebhookEvents(current.Webhook)[normalizeWebhookConfigEvent(string(kind))] {
+				return
+			}
+		}
 		success, shouldRetry := s.doEmit(data, event.url, event.headers)
 		if success || !shouldRetry {
 			return
@@ -131,23 +162,20 @@ func (s *Whatsmiau) processEmit(event emitter) {
 
 		if attempt < maxRetries {
 			zap.L().Warn("webhook delivery failed, retrying",
-				zap.String("url", event.url),
 				zap.Int("attempt", attempt+1),
 				zap.Int("maxRetries", maxRetries),
 			)
 		}
 	}
 
-	zap.L().Error("webhook delivery permanently failed after retries",
-		zap.String("url", event.url),
-	)
+	zap.L().Error("webhook delivery permanently failed after retries")
 }
 
 // doEmit performs a single webhook delivery attempt with a 10s timeout.
 // Returns (success, shouldRetry).
 func (s *Whatsmiau) doEmit(data []byte, url string, headers map[string]string) (bool, bool) {
 	if len(headers) > 0 && !isHTTPSWebhookURL(url) {
-		zap.L().Error("refusing to deliver webhook headers over a non-https url", zap.String("url", url))
+		zap.L().Error("refusing to deliver webhook headers over a non-https url")
 		return false, false // terminal, don't retry
 	}
 
@@ -156,7 +184,7 @@ func (s *Whatsmiau) doEmit(data []byte, url string, headers map[string]string) (
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(data))
 	if err != nil {
-		zap.L().Error("failed to create request", zap.Error(err))
+		zap.L().Error("failed to create request")
 		return false, false
 	}
 
@@ -170,10 +198,10 @@ func (s *Whatsmiau) doEmit(data []byte, url string, headers map[string]string) (
 	resp, err := s.webhookClient.Do(req)
 	if err != nil {
 		if errors.Is(err, errWebhookRedirect) || errors.Is(err, errTooManyWebhookRedirects) {
-			zap.L().Error("refused webhook redirect for credentialed delivery", zap.Error(err), zap.String("url", url))
+			zap.L().Error("refused webhook redirect for credentialed delivery")
 			return false, false // deterministic refusal, don't retry
 		}
-		zap.L().Error("failed to send webhook", zap.Error(err), zap.String("url", url))
+		zap.L().Error("failed to send webhook")
 		return false, true // network error, retry
 	}
 	defer func() {
@@ -186,21 +214,16 @@ func (s *Whatsmiau) doEmit(data []byte, url string, headers map[string]string) (
 	}
 
 	if resp.StatusCode >= 500 {
-		res, _ := io.ReadAll(resp.Body)
 		zap.L().Error("webhook returned server error",
 			zap.Int("status", resp.StatusCode),
-			zap.String("response", string(res)),
-			zap.String("url", url),
 		)
 		return false, true // server error, retry
 	}
 
 	// 4xx: client error, don't retry
-	res, _ := io.ReadAll(resp.Body)
+
 	zap.L().Error("webhook returned client error",
 		zap.Int("status", resp.StatusCode),
-		zap.String("response", string(res)),
-		zap.String("url", url),
 	)
 	return false, false
 }
@@ -209,7 +232,7 @@ func (s *Whatsmiau) emit(body any, webhook models.InstanceWebhook) {
 	if webhook.Url == "" {
 		return
 	}
-	s.emitter <- emitter{url: webhook.Url, headers: webhook.Headers, data: body}
+	s.emitter <- emitter{binding: webhook.Binding, url: webhook.Url, headers: webhook.Headers, data: body}
 }
 
 func (s *Whatsmiau) Handle(id string) whatsmeow.EventHandler {
@@ -236,7 +259,27 @@ func (s *Whatsmiau) handleClient(id string, source *whatsmeow.Client) whatsmeow.
 					return
 				}
 			}
-			instance := s.getInstanceCached(id)
+			var instance *models.Instance
+			if s.bindings != nil {
+				v, ok := s.clientBindings.Load(source)
+				if !ok || source == nil {
+					bindingAlert("unbound_event", "")
+					return
+				}
+				p := v.(models.WebhookBinding)
+				if _, logout := evt.(*events.LoggedOut); !logout && (p.Device == "" || source.Store.GetJID().String() != p.Device) {
+					bindingAlert("source_mismatch", p.Generation)
+					return
+				}
+				var err error
+				instance, err = s.deliveryInstance(p)
+				if err != nil {
+					bindingAlert("unverified_event", p.Generation)
+					return
+				}
+			} else {
+				instance = s.getInstanceCached(id)
+			}
 			if instance == nil {
 				zap.L().Warn("no instance found for event", zap.String("instance", id))
 				return
@@ -353,9 +396,15 @@ func (s *Whatsmiau) handleLoggedOut(id string) {
 
 	client, ok := s.clients.Load(id)
 	if ok {
+		proof, hasProof := s.clientBindings.Load(client)
 		if err := s.deleteDeviceIfExists(context.Background(), client); err != nil {
 			zap.L().Error("failed to delete device for instance", zap.String("instance", id), zap.Error(err))
 			return
+		}
+		if hasProof && s.bindings != nil {
+			if err := s.unlinkBinding(context.Background(), proof.(models.WebhookBinding)); err != nil {
+				bindingAlert("unlink_unconfirmed", "")
+			}
 		}
 	}
 
@@ -958,6 +1007,9 @@ func (s *Whatsmiau) handleConnectionUpdateEvent(id string, instance *models.Inst
 }
 
 func (s *Whatsmiau) emitConnectionUpdate(id string, state string, statusReason int) {
+	if s.bindings != nil {
+		return
+	}
 	instance := s.getInstanceCached(id)
 	if instance == nil || instance.Webhook.Enabled == nil || !*instance.Webhook.Enabled {
 		return

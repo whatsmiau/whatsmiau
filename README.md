@@ -104,6 +104,8 @@ The application is configured using environment variables. The following variabl
 | `REDIS_TLS` | Enable or disable TLS for Redis. | `false` |
 | `API_KEY` | The API key to protect the service. | `` |
 | `DIALECT_DB` | The database dialect to use (`sqlite3` or `postgres`). | `sqlite3` |
+| `DEVICE_BINDING_DB_URL` | Shared PostgreSQL device registry for separate protocol stores. Provision its schema and verify existing device mappings before enabling it. | Local protocol database |
+| `DEVICE_BINDING_SCOPE` | Stable, unique storage scope for each protocol store connected to the shared registry. | Empty |
 | `DB_URL` | The database connection URL. | `file:data.db?_foreign_keys=on` |
 | `GCS_ENABLED` | Enable or disable Google Cloud Storage. | `false` |
 | `GCS_BUCKET` | The GCS bucket name. | `whatsmiau` |
