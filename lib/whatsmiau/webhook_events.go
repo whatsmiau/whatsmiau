@@ -13,6 +13,7 @@ const (
 	webhookConfigMessagesUpdate          webhookConfigEvent = "MESSAGES_UPDATE"
 	webhookConfigMessagesDelete          webhookConfigEvent = "MESSAGES_DELETE"
 	webhookConfigMessagesEdited          webhookConfigEvent = "MESSAGES_EDITED"
+	webhookConfigMessagesUndecryptable   webhookConfigEvent = "MESSAGES_UNDECRYPTABLE"
 	webhookConfigMessagesSet             webhookConfigEvent = "MESSAGES_SET"
 	webhookConfigContactsUpsert          webhookConfigEvent = "CONTACTS_UPSERT"
 	webhookConfigGroupParticipantsUpdate webhookConfigEvent = "GROUP_PARTICIPANTS_UPDATE"

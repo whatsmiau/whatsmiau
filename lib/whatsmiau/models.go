@@ -17,6 +17,7 @@ const (
 	WookMessagesSet             Wook = "messages.set"
 	WookGroupParticipantsUpdate Wook = "group-participants.update"
 	WookMessagesEdited          Wook = "messages.edited"
+	WookMessagesUndecryptable   Wook = "messages.undecryptable"
 	WookCall                    Wook = "call"
 )
 
@@ -371,6 +372,19 @@ type WookMessageDeleteData struct {
 	Participant string `json:"participant,omitempty"`
 	Status      string `json:"status,omitempty"`
 	InstanceId  string `json:"instanceId,omitempty"`
+}
+
+// WookMessageUndecryptableData reports a message this device received but could not read: whatsmeow
+// failed to decrypt it, or the sender did not encrypt it for this device at all (isUnavailable). Only
+// the metadata is known; there is no content.
+type WookMessageUndecryptableData struct {
+	Key              *WookKey `json:"key,omitempty"`
+	PushName         string   `json:"pushName,omitempty"`
+	MessageTimestamp int      `json:"messageTimestamp,omitempty"`
+	IsUnavailable    bool     `json:"isUnavailable"`
+	UnavailableType  string   `json:"unavailableType,omitempty"`
+	DecryptFailMode  string   `json:"decryptFailMode,omitempty"`
+	InstanceId       string   `json:"instanceId,omitempty"`
 }
 
 type WookMessageUpdateData struct {
