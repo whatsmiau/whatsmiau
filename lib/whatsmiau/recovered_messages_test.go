@@ -41,7 +41,48 @@ func trackerOn(t *testing.T, server *miniredis.Miniredis) *recoveredMessages {
 	t.Helper()
 	client := redis.NewClient(&redis.Options{Addr: server.Addr()})
 	t.Cleanup(func() { _ = client.Close() })
-	return newRecoveredMessages(client)
+	r := newRecoveredMessages(client)
+	r.pollInterval = 5 * time.Millisecond
+	return r
+}
+
+// handleCopy runs a copy the way the event handler does: it is handled, and confirmed, only when
+// its claim lets it through now.
+func handleCopy(r *recoveredMessages, instance string, evt *events.Message) bool {
+	claim, outcome := r.claim(instance, evt)
+	if outcome != recoveredCopyHandle {
+		return false
+	}
+	r.confirm(claim)
+	return true
+}
+
+// lockCopy has a copy take its message's lock and keep it, as a copy being handled does.
+func lockCopy(t *testing.T, r *recoveredMessages, evt *events.Message) *recoveredClaim {
+	t.Helper()
+	claim, outcome := r.claim("inst", evt)
+	if outcome != recoveredCopyHandle || claim == nil {
+		t.Fatalf("copy did not take the lock: outcome %v", outcome)
+	}
+	return claim
+}
+
+// waitResult runs wait in the background, as a waiting copy does.
+func waitResult(r *recoveredMessages, evt *events.Message) <-chan bool {
+	done := make(chan bool, 1)
+	go func() { done <- r.wait("inst", evt) }()
+	return done
+}
+
+func receive(t *testing.T, done <-chan bool) bool {
+	t.Helper()
+	select {
+	case delivered := <-done:
+		return delivered
+	case <-time.After(2 * time.Second):
+		t.Fatal("waiting copy did not settle")
+		return false
+	}
 }
 
 func newTestRecoveredMessages(t *testing.T) *recoveredMessages {
@@ -99,7 +140,7 @@ func text(s string) *waE2E.Message { return &waE2E.Message{Conversation: proto.S
 func TestRecoveredMessagesPassesMessagesThatNeverFailed(t *testing.T) {
 	r := newTestRecoveredMessages(t)
 	for i := 0; i < 3; i++ {
-		if !r.deliver("inst", fromSender("M1", text("oi"))) {
+		if !handleCopy(r, "inst", fromSender("M1", text("oi"))) {
 			t.Fatalf("copy %d of an untracked message was dropped", i+1)
 		}
 	}
@@ -115,11 +156,10 @@ func TestRecoveredMessagesSkipsRedisForRegularMessages(t *testing.T) {
 
 	before := server.CommandCount()
 	for i := 0; i < 3; i++ {
-		if !r.deliver("inst", regular) {
+		if !handleCopy(r, "inst", regular) {
 			t.Fatalf("regular message %d was dropped", i+1)
 		}
 	}
-	r.release("inst", regular)
 	if got := server.CommandCount() - before; got != 0 {
 		t.Fatalf("regular messages sent %d commands to Redis, want 0", got)
 	}
@@ -140,12 +180,12 @@ func TestRecoveredMessagesHandlesOnlyTheFirstCopy(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			r := newTestRecoveredMessages(t)
 			r.expect("inst", undecryptable("M1").Info)
-			if !r.deliver("inst", tt.first(t)) {
+			if !handleCopy(r, "inst", tt.first(t)) {
 				t.Fatal("first copy was dropped")
 			}
 			// Every failed retry announces the message again; that must not reopen it.
 			r.expect("inst", undecryptable("M1").Info)
-			if r.deliver("inst", tt.second(t)) {
+			if handleCopy(r, "inst", tt.second(t)) {
 				t.Fatal("second copy was handled")
 			}
 		})
@@ -166,13 +206,13 @@ func TestRecoveredMessagesKeyDistributionDoesNotClaim(t *testing.T) {
 	if !isKeyDistributionOnly(keyOnly.Message) {
 		t.Fatal("fixture is not a key-distribution-only message")
 	}
-	if !r.deliver("inst", keyOnly) {
+	if !handleCopy(r, "inst", keyOnly) {
 		t.Fatal("key distribution was dropped")
 	}
-	if !r.deliver("inst", fromSender("M1", text("oi"))) {
+	if !handleCopy(r, "inst", fromSender("M1", text("oi"))) {
 		t.Fatal("content was dropped after its sender key")
 	}
-	if r.deliver("inst", fromPhone(t, testRecoveredChat, "", "M1", text("oi"))) {
+	if handleCopy(r, "inst", fromPhone(t, testRecoveredChat, "", "M1", text("oi"))) {
 		t.Fatal("phone copy was handled after the content")
 	}
 }
@@ -189,10 +229,10 @@ func TestRecoveredMessagesLogsRecoveryWithoutPersonalData(t *testing.T) {
 	r.expect("inst", undecryptable("M2").Info)
 
 	phone := fromPhone(t, group, testStatusViewer.String(), "M1", text("segredo"))
-	r.deliver("inst", phone)
-	r.deliver("inst", fromSender("M1", text("segredo"))) // duplicate: no new entry
-	r.deliver("inst", fromSender("M2", text("segredo")))
-	r.deliver("inst", fromSender("M3", text("segredo"))) // never failed: no entry
+	handleCopy(r, "inst", phone)
+	handleCopy(r, "inst", fromSender("M1", text("segredo"))) // duplicate: no new entry
+	handleCopy(r, "inst", fromSender("M2", text("segredo")))
+	handleCopy(r, "inst", fromSender("M3", text("segredo"))) // never failed: no entry
 
 	entries := logs.FilterMessage("recovered undecryptable message").AllUntimed()
 	want := []map[string]any{
@@ -223,14 +263,14 @@ func TestRecoveredMessagesLogsRecoveryWithoutPersonalData(t *testing.T) {
 func TestRecoveredMessagesKeysByInstanceAndDirection(t *testing.T) {
 	r := newTestRecoveredMessages(t)
 	r.expect("inst", undecryptable("M1").Info)
-	r.deliver("inst", fromSender("M1", text("oi")))
+	handleCopy(r, "inst", fromSender("M1", text("oi")))
 
-	if !r.deliver("other", fromSender("M1", text("oi"))) {
+	if !handleCopy(r, "other", fromSender("M1", text("oi"))) {
 		t.Error("a message of another instance was dropped")
 	}
 	own := fromSender("M1", text("oi"))
 	own.Info.IsFromMe = true
-	if !r.deliver("inst", own) {
+	if !handleCopy(r, "inst", own) {
 		t.Error("an own message with the same ID was dropped")
 	}
 }
@@ -239,7 +279,7 @@ func TestRecoveredMessagesForgetsAfterTTL(t *testing.T) {
 	server := testRedis(t)
 	r := trackerOn(t, server)
 	r.expect("inst", undecryptable("M1").Info)
-	r.deliver("inst", fromSender("M1", text("oi")))
+	handleCopy(r, "inst", fromSender("M1", text("oi")))
 
 	key := recoveredMessageRedisKey("inst", false, "M1")
 	if ttl := server.TTL(key); ttl <= 0 || ttl > recoveredMessageTTL {
@@ -249,7 +289,7 @@ func TestRecoveredMessagesForgetsAfterTTL(t *testing.T) {
 	if server.Exists(key) {
 		t.Fatal("entry did not expire")
 	}
-	if !r.deliver("inst", fromPhone(t, testRecoveredChat, "", "M1", text("oi"))) {
+	if !handleCopy(r, "inst", fromPhone(t, testRecoveredChat, "", "M1", text("oi"))) {
 		t.Error("a copy arriving after the TTL was dropped")
 	}
 }
@@ -272,12 +312,12 @@ func TestRecoveredMessagesSurviveRestart(t *testing.T) {
 	server := testRedis(t)
 	before := trackerOn(t, server)
 	before.expect("inst", undecryptable("M1").Info)
-	if !before.deliver("inst", fromSender("M1", text("oi"))) {
+	if !handleCopy(before, "inst", fromSender("M1", text("oi"))) {
 		t.Fatal("first copy was dropped")
 	}
 
 	after := trackerOn(t, server)
-	if after.deliver("inst", fromPhone(t, testRecoveredChat, "", "M1", text("oi"))) {
+	if handleCopy(after, "inst", fromPhone(t, testRecoveredChat, "", "M1", text("oi"))) {
 		t.Fatal("second copy was handled after a restart")
 	}
 }
@@ -288,16 +328,17 @@ func TestRecoveredMessagesExpectSurvivesRestart(t *testing.T) {
 	trackerOn(t, server).expect("inst", undecryptable("M1").Info)
 
 	after := trackerOn(t, server)
-	if !after.deliver("inst", fromPhone(t, testRecoveredChat, "", "M1", text("oi"))) {
+	if !handleCopy(after, "inst", fromPhone(t, testRecoveredChat, "", "M1", text("oi"))) {
 		t.Fatal("first copy was dropped")
 	}
-	if after.deliver("inst", fromSender("M1", text("oi"))) {
+	if handleCopy(after, "inst", fromSender("M1", text("oi"))) {
 		t.Fatal("second copy was handled")
 	}
 }
 
-// Copies handled at the same time by different core processes claim the message only once.
-func TestRecoveredMessagesConcurrentCopiesAcrossProcesses(t *testing.T) {
+// Copies claimed at the same time, in any number of processes, let only one through; the others
+// wait for it instead of being dropped.
+func TestRecoveredMessagesConcurrentCopiesTakeTheLockOnce(t *testing.T) {
 	server := testRedis(t)
 	trackerOn(t, server).expect("inst", undecryptable("M1").Info)
 
@@ -306,7 +347,7 @@ func TestRecoveredMessagesConcurrentCopiesAcrossProcesses(t *testing.T) {
 	for i := range trackers {
 		trackers[i] = trackerOn(t, server)
 	}
-	var handled atomic.Int32
+	var handled, busy atomic.Int32
 	var wg sync.WaitGroup
 	for i := 0; i < copies; i++ {
 		wg.Add(1)
@@ -316,32 +357,209 @@ func TestRecoveredMessagesConcurrentCopiesAcrossProcesses(t *testing.T) {
 			if i%2 == 0 {
 				c = fromPhone(t, testRecoveredChat, "", "M1", text("oi"))
 			}
-			if trackers[i].deliver("inst", c) {
+			switch _, outcome := trackers[i].claim("inst", c); outcome {
+			case recoveredCopyHandle:
 				handled.Add(1)
+			case recoveredCopyBusy:
+				busy.Add(1)
 			}
 		}(i)
 	}
 	wg.Wait()
-	if got := handled.Load(); got != 1 {
-		t.Fatalf("%d copies were handled, want 1", got)
+	if handled.Load() != 1 || busy.Load() != copies-1 {
+		t.Fatalf("handled %d, waiting %d; want 1 and %d", handled.Load(), busy.Load(), copies-1)
 	}
 }
 
-// A claim given back by one process can be taken by a copy in another.
-func TestRecoveredMessagesReleaseAcrossProcesses(t *testing.T) {
+// A copy that arrives while another is being handled waits, and is dropped once the other copy
+// delivered the message.
+func TestRecoveredMessagesCopyWaitsForDelivery(t *testing.T) {
+	r := newTestRecoveredMessages(t)
+	r.expect("inst", undecryptable("M1").Info)
+	first := lockCopy(t, r, fromPhone(t, testRecoveredChat, "", "M1", text("oi")))
+
+	second := fromSender("M1", text("oi"))
+	if _, outcome := r.claim("inst", second); outcome != recoveredCopyBusy {
+		t.Fatalf("copy arriving while another is handled: outcome %v, want to wait", outcome)
+	}
+	done := waitResult(r, second)
+	r.confirm(first)
+	if !receive(t, done) {
+		t.Fatal("waiting copy was not told the message was delivered")
+	}
+	if handleCopy(r, "inst", second) {
+		t.Fatal("copy was handled after the message was delivered")
+	}
+}
+
+// A copy that took the lock but was not handled frees it: the waiting copy delivers the message.
+func TestRecoveredMessagesReleasedLockLetsWaitingCopyDeliver(t *testing.T) {
 	server := testRedis(t)
 	first, second := trackerOn(t, server), trackerOn(t, server)
 	first.expect("inst", undecryptable("M1").Info)
-	phone := fromPhone(t, testRecoveredChat, "", "M1", text("oi"))
-	if !first.deliver("inst", phone) {
-		t.Fatal("first copy was dropped")
+	claim := lockCopy(t, first, fromPhone(t, testRecoveredChat, "", "M1", text("oi")))
+
+	waiting := fromSender("M1", text("oi"))
+	done := waitResult(second, waiting)
+	first.release(claim)
+	if receive(t, done) {
+		t.Fatal("waiting copy was told the message was delivered")
 	}
-	first.release("inst", phone)
-	if !second.deliver("inst", fromSender("M1", text("oi"))) {
-		t.Fatal("copy after release was dropped")
+	if !handleCopy(second, "inst", waiting) {
+		t.Fatal("waiting copy could not deliver the message")
 	}
-	if second.deliver("inst", fromSender("M1", text("oi"))) {
+	if handleCopy(second, "inst", fromSender("M1", text("oi"))) {
 		t.Fatal("third copy was handled")
+	}
+}
+
+// A process that stops after taking the lock and before handling its copy keeps no copy from
+// delivering the message: its lock expires, and the waiting copy, or the next one, delivers it.
+func TestRecoveredMessagesLockOfStoppedProcessExpires(t *testing.T) {
+	server := testRedis(t)
+	stopped := trackerOn(t, server)
+	stopped.expect("inst", undecryptable("M1").Info)
+	lockCopy(t, stopped, fromPhone(t, testRecoveredChat, "", "M1", text("oi")))
+	// The process stops: it neither confirms nor releases.
+
+	restarted := trackerOn(t, server)
+	waiting := fromSender("M1", text("oi"))
+	if _, outcome := restarted.claim("inst", waiting); outcome != recoveredCopyBusy {
+		t.Fatalf("copy arriving while the lock is held: outcome %v, want to wait", outcome)
+	}
+	done := waitResult(restarted, waiting)
+	server.FastForward(recoveredMessageLockLease)
+	if receive(t, done) {
+		t.Fatal("waiting copy was told the message was delivered")
+	}
+	if !handleCopy(restarted, "inst", waiting) {
+		t.Fatal("copy after the lock expired was dropped")
+	}
+	if handleCopy(restarted, "inst", fromPhone(t, testRecoveredChat, "", "M1", text("oi"))) {
+		t.Fatal("third copy was handled after the message was delivered")
+	}
+}
+
+// A copy whose lock expired and was taken by another copy cannot settle the message: its late
+// confirmation or release changes nothing and is not counted as a recovery.
+func TestRecoveredMessagesTakenOverLockCannotSettle(t *testing.T) {
+	core, logs := observer.New(zap.InfoLevel)
+	t.Cleanup(zap.ReplaceGlobals(zap.New(core)))
+
+	server := testRedis(t)
+	slow, other := trackerOn(t, server), trackerOn(t, server)
+	slow.expect("inst", undecryptable("M1").Info)
+	late := lockCopy(t, slow, fromPhone(t, testRecoveredChat, "", "M1", text("oi")))
+	server.FastForward(recoveredMessageLockLease)
+	claim := lockCopy(t, other, fromSender("M1", text("oi")))
+
+	slow.release(late)
+	slow.confirm(late)
+	key := recoveredMessageRedisKey("inst", false, "M1")
+	if state, _ := server.Get(key); state != "pending" {
+		t.Fatalf("late confirmation changed the entry to %q", state)
+	}
+	if lock, _ := server.Get(recoveredMessageLockKey(key)); lock != claim.token {
+		t.Fatalf("late release changed the lock to %q", lock)
+	}
+	other.confirm(claim)
+	if state, _ := server.Get(key); state != "delivered" {
+		t.Fatalf("entry = %q after confirmation, want delivered", state)
+	}
+	if server.Exists(recoveredMessageLockKey(key)) {
+		t.Fatal("lock was kept after confirmation")
+	}
+	if n := logs.FilterMessage("recovered undecryptable message").Len(); n != 1 {
+		t.Fatalf("logged %d recoveries, want 1", n)
+	}
+}
+
+// A copy handled for longer than the lease, with nobody taking its lock over, still marks the
+// message delivered, so no later copy reaches the webhook again.
+func TestRecoveredMessagesSlowCopyStillConfirms(t *testing.T) {
+	server := testRedis(t)
+	r := trackerOn(t, server)
+	r.expect("inst", undecryptable("M1").Info)
+	claim := lockCopy(t, r, fromPhone(t, testRecoveredChat, "", "M1", text("oi")))
+	server.FastForward(recoveredMessageLockLease)
+	r.confirm(claim)
+	if handleCopy(r, "inst", fromSender("M1", text("oi"))) {
+		t.Fatal("copy was handled after a slow copy delivered the message")
+	}
+}
+
+// recoveredHandlerCore is a core process handling instance "inst" with the given Redis.
+func recoveredHandlerCore(t *testing.T, server *miniredis.Miniredis) *Whatsmiau {
+	t.Helper()
+	enabled := true
+	instance := models.Instance{ID: "inst", Webhook: models.InstanceWebhook{Enabled: &enabled, Url: "http://webhook.test", Events: []string{"MESSAGES_UPSERT"}}}
+	s := &Whatsmiau{
+		clients:           xsync.NewMap[string, *whatsmeow.Client](),
+		instanceCache:     xsync.NewMap[string, models.Instance](),
+		emitter:           make(chan emitter, 10),
+		handlerSemaphore:  make(chan struct{}, 10),
+		recoveredMessages: trackerOn(t, server),
+	}
+	s.clients.Store("inst", &whatsmeow.Client{})
+	s.instanceCache.Store("inst", instance)
+	return s
+}
+
+func receiveWebhooks(t *testing.T, s *Whatsmiau, want int) []string {
+	t.Helper()
+	var ids []string
+	timeout := time.After(2 * time.Second)
+	for len(ids) < want {
+		select {
+		case e := <-s.emitter:
+			ids = append(ids, e.data.(*WookEvent[WookMessageData]).Data.Key.Id)
+		case <-timeout:
+			t.Fatalf("got webhooks %v, want %d", ids, want)
+		}
+	}
+	select {
+	case e := <-s.emitter:
+		t.Fatalf("unexpected extra webhook for %s (already got %v)", e.data.(*WookEvent[WookMessageData]).Data.Key.Id, ids)
+	case <-time.After(100 * time.Millisecond):
+	}
+	return ids
+}
+
+// The case of the review: a process takes the lock of a copy and stops before handling it. The
+// copy that reaches the process that replaces it waits, outside the handler slots, and reaches
+// the webhook once the lock expires.
+func TestEventHandlerDeliversCopyWhenLockHolderStops(t *testing.T) {
+	server := testRedis(t)
+	stopped := trackerOn(t, server)
+	stopped.expect("inst", undecryptable("M1").Info)
+	lockCopy(t, stopped, fromPhone(t, testRecoveredChat, "", "M1", text("oi")))
+
+	restarted := recoveredHandlerCore(t, server)
+	restarted.Handle("inst")(fromSender("M1", text("oi")))
+	waitHandlers(restarted) // the waiting copy holds no handler slot
+	if ids := emittedIDs(restarted); len(ids) != 0 {
+		t.Fatalf("copy reached the webhook while the lock was held: %v", ids)
+	}
+	server.FastForward(recoveredMessageLockLease)
+	if ids := receiveWebhooks(t, restarted, 1); !reflect.DeepEqual(ids, []string{"M1"}) {
+		t.Fatalf("webhooks = %v, want M1", ids)
+	}
+}
+
+// A copy that is not handled after taking the lock does not take the message with it: the copy
+// waiting for it reaches the webhook.
+func TestEventHandlerDeliversWaitingCopyWhenLockIsReleased(t *testing.T) {
+	server := testRedis(t)
+	s := recoveredHandlerCore(t, server)
+	s.Handle("inst")(undecryptable("M1"))
+	waitHandlers(s)
+	claim := lockCopy(t, s.recoveredMessages, fromPhone(t, testRecoveredChat, "", "M1", text("oi")))
+
+	s.Handle("inst")(fromSender("M1", text("oi")))
+	waitHandlers(s)
+	s.recoveredMessages.release(claim)
+	if ids := receiveWebhooks(t, s, 1); !reflect.DeepEqual(ids, []string{"M1"}) {
+		t.Fatalf("webhooks = %v, want M1", ids)
 	}
 }
 
@@ -350,15 +568,20 @@ func TestRecoveredMessagesRedisDownHandlesTheMessage(t *testing.T) {
 	server := testRedis(t)
 	r := trackerOn(t, server)
 	r.expect("inst", undecryptable("M1").Info)
-	r.deliver("inst", fromSender("M1", text("oi")))
+	handleCopy(r, "inst", fromSender("M1", text("oi")))
 	server.Close()
 
 	start := time.Now()
 	r.expect("inst", undecryptable("M2").Info)
-	if !r.deliver("inst", fromPhone(t, testRecoveredChat, "", "M1", text("oi"))) {
+	if !handleCopy(r, "inst", fromPhone(t, testRecoveredChat, "", "M1", text("oi"))) {
 		t.Fatal("copy was dropped while Redis was down")
 	}
-	r.release("inst", fromSender("M1", text("oi")))
+	claim, _ := r.claim("inst", fromSender("M1", text("oi")))
+	if r.wait("inst", fromSender("M1", text("oi"))) {
+		t.Error("waiting copy was told the message was delivered while Redis was down")
+	}
+	r.confirm(claim)
+	r.release(claim)
 	if elapsed := time.Since(start); elapsed > 3*recoveredMessageRedisTimeout {
 		t.Fatalf("calls with Redis down took %v", elapsed)
 	}
@@ -379,10 +602,10 @@ func TestRecoveredMessagesMatchesEditsByStanzaID(t *testing.T) {
 
 	r := newTestRecoveredMessages(t)
 	r.expect("inst", undecryptable("EDIT1").Info)
-	if !r.deliver("inst", fromSender("EDIT1", edit)) {
+	if !handleCopy(r, "inst", fromSender("EDIT1", edit)) {
 		t.Fatal("first copy of the edit was dropped")
 	}
-	if r.deliver("inst", phone) {
+	if handleCopy(r, "inst", phone) {
 		t.Fatal("second copy of the edit was handled")
 	}
 }
@@ -390,10 +613,15 @@ func TestRecoveredMessagesMatchesEditsByStanzaID(t *testing.T) {
 func TestRecoveredMessagesNilIsInert(t *testing.T) {
 	for name, r := range map[string]*recoveredMessages{"nil tracker": nil, "nil redis": newRecoveredMessages(nil)} {
 		r.expect("inst", undecryptable("M1").Info)
-		if !r.deliver("inst", fromSender("M1", text("oi"))) || !r.deliver("inst", fromSender("M1", text("oi"))) {
+		if !handleCopy(r, "inst", fromSender("M1", text("oi"))) || !handleCopy(r, "inst", fromSender("M1", text("oi"))) {
 			t.Errorf("%s dropped a message", name)
 		}
-		r.release("inst", fromSender("M1", text("oi")))
+		claim, _ := r.claim("inst", fromSender("M1", text("oi")))
+		r.confirm(claim)
+		r.release(claim)
+		if r.wait("inst", fromSender("M1", text("oi"))) {
+			t.Errorf("%s reported a delivery", name)
+		}
 	}
 }
 

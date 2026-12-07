@@ -222,37 +222,48 @@ func (s *Whatsmiau) isCurrentClient(id string, client *whatsmeow.Client) bool {
 	return ok && current == client
 }
 
+// claimRecoveredCopy decides whether a message is handled now. A copy of a message that failed to
+// decrypt is dropped once another copy was delivered. While another copy is being handled, it
+// waits outside the handler slots and comes back through the handler if that copy was not
+// delivered.
+func (s *Whatsmiau) claimRecoveredCopy(id string, source *whatsmeow.Client, e *events.Message) (*recoveredClaim, bool) {
+	claim, outcome := s.recoveredMessages.claim(id, e)
+	switch outcome {
+	case recoveredCopyDuplicate:
+		zap.L().Debug("dropping copy of delivered recovered message",
+			zap.String("instance", id),
+			zap.String("id", string(recoveredMessageID(e))),
+			zap.Bool("fromPhone", e.UnavailableRequestID != ""),
+		)
+		return nil, false
+	case recoveredCopyBusy:
+		go func() {
+			if !s.recoveredMessages.wait(id, e) {
+				s.handleClient(id, source)(e)
+			}
+		}()
+		return nil, false
+	default:
+		return claim, true
+	}
+}
+
 func (s *Whatsmiau) Handle(id string) whatsmeow.EventHandler {
 	return s.handleClient(id, nil)
 }
 
 func (s *Whatsmiau) handleClient(id string, source *whatsmeow.Client) whatsmeow.EventHandler {
 	return func(evt any) {
-		// Runs before the handler goroutine so the order whatsmeow dispatches in decides which
-		// copy of a recovered message is handled. Events of a client that is no longer the
-		// instance's are left alone: the goroutine discards them, and they must not claim a copy.
-		var claimed *events.Message
-		if source == nil || s.isCurrentClient(id, source) {
-			switch e := evt.(type) {
-			case *events.UndecryptableMessage:
-				s.recoveredMessages.expect(id, e.Info)
-			case *events.Message:
-				if !s.recoveredMessages.deliver(id, e) {
-					zap.L().Debug("dropping second copy of recovered message",
-						zap.String("instance", id),
-						zap.String("id", string(recoveredMessageID(e))),
-						zap.Bool("fromPhone", e.UnavailableRequestID != ""),
-					)
-					return
-				}
-				claimed = e
-			}
+		// Recorded before the handler goroutine, because whatsmeow dispatches the failure before
+		// either copy of the message and the copies are handled in goroutines of their own.
+		// Events of a client that is no longer the instance's are left alone.
+		if e, ok := evt.(*events.UndecryptableMessage); ok && (source == nil || s.isCurrentClient(id, source)) {
+			s.recoveredMessages.expect(id, e.Info)
 		}
-		// A copy that claimed its message but is discarded before being handled gives the
-		// claim back, so a later copy can still deliver the message.
-		release := func() { s.recoveredMessages.release(id, claimed) }
 		s.handlerSemaphore <- struct{}{}
 		go func() {
+			// The lock a recovered copy holds while it is handled.
+			var claim *recoveredClaim
 			defer func() {
 				if r := recover(); r != nil {
 					zap.L().Error("panic in event handler",
@@ -261,16 +272,17 @@ func (s *Whatsmiau) handleClient(id string, source *whatsmeow.Client) whatsmeow.
 						zap.Stack("stack"),
 					)
 				}
+				// A copy that holds its message's lock but was not handled frees it, so a waiting or
+				// later copy delivers the message.
+				s.recoveredMessages.release(claim)
 				<-s.handlerSemaphore
 			}()
 			if source != nil && !s.isCurrentClient(id, source) {
-				release()
 				return
 			}
 			instance := s.getInstanceCached(id)
 			if instance == nil {
 				zap.L().Warn("no instance found for event", zap.String("instance", id))
-				release()
 				return
 			}
 
@@ -315,7 +327,15 @@ func (s *Whatsmiau) handleClient(id string, source *whatsmeow.Client) whatsmeow.
 
 			switch e := evt.(type) {
 			case *events.Message:
+				var proceed bool
+				if claim, proceed = s.claimRecoveredCopy(id, source, e); !proceed {
+					return
+				}
 				s.handleMessageEvent(id, instance, e, eventMap)
+				// Only now does the message count as delivered: if the process stops before this,
+				// the lock expires and another copy delivers it.
+				s.recoveredMessages.confirm(claim)
+				claim = nil
 			case *events.Receipt:
 				s.handleReceiptEvent(id, instance, e, eventMap)
 			case *events.BusinessName:
