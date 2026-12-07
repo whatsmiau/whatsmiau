@@ -148,6 +148,31 @@ func TestRecoveredMessagesHandlesOnlyTheFirstCopy(t *testing.T) {
 	}
 }
 
+// A retry that brings the sender key in its own part is dispatched as the key alone and then the
+// content, with the same ID. The key alone is filtered before the webhook, so it must not take the
+// content's place.
+func TestRecoveredMessagesKeyDistributionDoesNotClaim(t *testing.T) {
+	r := newTestRecoveredMessages(t)
+	r.expect("inst", undecryptable("M1").Info)
+
+	keyOnly := fromSender("M1", &waE2E.Message{SenderKeyDistributionMessage: &waE2E.SenderKeyDistributionMessage{
+		GroupID:                             proto.String("120363000000000001@g.us"),
+		AxolotlSenderKeyDistributionMessage: []byte{1},
+	}})
+	if !isKeyDistributionOnly(keyOnly.Message) {
+		t.Fatal("fixture is not a key-distribution-only message")
+	}
+	if !r.deliver("inst", keyOnly) {
+		t.Fatal("key distribution was dropped")
+	}
+	if !r.deliver("inst", fromSender("M1", text("oi"))) {
+		t.Fatal("content was dropped after its sender key")
+	}
+	if r.deliver("inst", fromPhone(t, testRecoveredChat, "", "M1", text("oi"))) {
+		t.Fatal("phone copy was handled after the content")
+	}
+}
+
 func TestRecoveredMessagesKeysByInstanceAndDirection(t *testing.T) {
 	r := newTestRecoveredMessages(t)
 	r.expect("inst", undecryptable("M1").Info)

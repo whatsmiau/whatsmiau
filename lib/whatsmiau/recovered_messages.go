@@ -127,7 +127,7 @@ func (r *recoveredMessages) release(instance string, evt *events.Message) {
 // sender's retry carries its retry count, and the phone's copy the ID of the request it answers.
 // Any other message skips Redis.
 func isRecoveredCopy(evt *events.Message) bool {
-	return evt.RetryCount > 0 || evt.UnavailableRequestID != ""
+	return (evt.RetryCount > 0 || evt.UnavailableRequestID != "") && !isKeyDistributionOnly(evt.Message)
 }
 
 func recoveredMessageID(evt *events.Message) types.MessageID {
