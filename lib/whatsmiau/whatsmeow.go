@@ -65,6 +65,9 @@ func newWhatsmeowClient(device *store.Device, logger waLog.Logger) *whatsmeow.Cl
 	// A temporary dial failure must not strand an already-paired session.
 	// Fresh QR/pairing attempts retain their existing timeout and cleanup flow.
 	client.InitialAutoReconnect = device.ID != nil && !device.Deleted
+	// The second copy this can produce, when the sender's retry also arrives, is dropped by
+	// recoveredMessages in the event handler.
+	client.AutomaticMessageRerequestFromPhone = env.Env.RecoverMessagesFromPhone
 	return client
 }
 

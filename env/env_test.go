@@ -32,3 +32,22 @@ func TestS3EnvironmentDefaultsAndOverrides(t *testing.T) {
 		t.Fatal("invalid signed URL duration was ignored")
 	}
 }
+
+func TestRecoverMessagesFromPhoneDefaultsOnAndCanBeDisabled(t *testing.T) {
+	for _, tt := range []struct {
+		values map[string]string
+		want   bool
+	}{
+		{values: map[string]string{}, want: true},
+		{values: map[string]string{"RECOVER_MESSAGES_FROM_PHONE": "true"}, want: true},
+		{values: map[string]string{"RECOVER_MESSAGES_FROM_PHONE": "false"}, want: false},
+	} {
+		var cfg E
+		if err := caarlosenv.ParseWithOptions(&cfg, caarlosenv.Options{Environment: tt.values}); err != nil {
+			t.Fatal(err)
+		}
+		if cfg.RecoverMessagesFromPhone != tt.want {
+			t.Errorf("environment %v: RecoverMessagesFromPhone = %t, want %t", tt.values, cfg.RecoverMessagesFromPhone, tt.want)
+		}
+	}
+}

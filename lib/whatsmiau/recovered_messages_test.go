@@ -16,6 +16,7 @@ import (
 	"go.mau.fi/whatsmeow/types/events"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/verbeux-ai/whatsmiau/env"
 	"github.com/verbeux-ai/whatsmiau/models"
 )
 
@@ -357,5 +358,20 @@ func TestRecoveredMessageDiscardedCopyIsReleased(t *testing.T) {
 	waitHandlers(s)
 	if ids := emittedIDs(s); !reflect.DeepEqual(ids, []string{"M1"}) {
 		t.Fatalf("webhooks = %v, want M1 once", ids)
+	}
+}
+
+// Every client the core creates goes through newWhatsmeowClient, which must apply
+// RECOVER_MESSAGES_FROM_PHONE.
+func TestNewWhatsmeowClientFollowsRecoverMessagesFromPhone(t *testing.T) {
+	previous := env.Env.RecoverMessagesFromPhone
+	t.Cleanup(func() { env.Env.RecoverMessagesFromPhone = previous })
+
+	for _, enabled := range []bool{true, false} {
+		env.Env.RecoverMessagesFromPhone = enabled
+		device, _ := recoveryDevice("5511999999000")
+		if got := newWhatsmeowClient(device, nil).AutomaticMessageRerequestFromPhone; got != enabled {
+			t.Errorf("RecoverMessagesFromPhone=%t: AutomaticMessageRerequestFromPhone = %t", enabled, got)
+		}
 	}
 }

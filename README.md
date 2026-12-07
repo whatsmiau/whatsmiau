@@ -123,6 +123,7 @@ The application is configured using environment variables. The following variabl
 | `EMITTER_BUFFER_SIZE` | The emitter buffer size. | `2048` |
 | `EMITTER_WORKERS` | The number of emitter workers. | `50` |
 | `HANDLER_SEMAPHORE_SIZE` | The handler semaphore size. | `512` |
+| `RECOVER_MESSAGES_FROM_PHONE` | Asks the phone for a copy of messages that failed to decrypt. The copy may arrive late, once the phone is online. | `true` |
 | `PROXY_ADDRESSES` | A comma-separated list of proxy addresses. Example: `SOCKS5://user:pass@host:port,HTTP://host:port` | `` |
 | `PROXY_STRATEGY` | The strategy to use when selecting a proxy from the list (`RANDOM`). | `RANDOM` |
 | `PROXY_NO_MEDIA` | If set to `true`, media will not be sent through the proxy. | `false` |

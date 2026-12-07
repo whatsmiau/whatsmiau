@@ -10,8 +10,8 @@ import (
 )
 
 const (
-	recoveredMessageTTL = 24 * time.Hour
-	recoveredMessageLimit = 100_000
+	recoveredMessageTTL        = 24 * time.Hour
+	recoveredMessageLimit      = 100_000
 	recoveredMessagePruneEvery = time.Minute
 )
 
