@@ -2,7 +2,9 @@ package whatsmiau
 
 import (
 	"context"
+	"fmt"
 	"reflect"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -17,6 +19,8 @@ import (
 	"go.mau.fi/whatsmeow/proto/waWeb"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/verbeux-ai/whatsmiau/env"
@@ -170,6 +174,49 @@ func TestRecoveredMessagesKeyDistributionDoesNotClaim(t *testing.T) {
 	}
 	if r.deliver("inst", fromPhone(t, testRecoveredChat, "", "M1", text("oi"))) {
 		t.Fatal("phone copy was handled after the content")
+	}
+}
+
+// Each recovered message is logged once, at info, so recoveries can be counted. The entry must
+// carry only identifiers and the source: no content, chat, sender or push name.
+func TestRecoveredMessagesLogsRecoveryWithoutPersonalData(t *testing.T) {
+	core, logs := observer.New(zap.InfoLevel)
+	t.Cleanup(zap.ReplaceGlobals(zap.New(core)))
+
+	r := newTestRecoveredMessages(t)
+	group := types.NewJID("120363000000000001", types.GroupServer)
+	r.expect("inst", undecryptable("M1").Info)
+	r.expect("inst", undecryptable("M2").Info)
+
+	phone := fromPhone(t, group, testStatusViewer.String(), "M1", text("segredo"))
+	r.deliver("inst", phone)
+	r.deliver("inst", fromSender("M1", text("segredo"))) // duplicate: no new entry
+	r.deliver("inst", fromSender("M2", text("segredo")))
+	r.deliver("inst", fromSender("M3", text("segredo"))) // never failed: no entry
+
+	entries := logs.FilterMessage("recovered undecryptable message").AllUntimed()
+	want := []map[string]any{
+		{"instance": "inst", "id": "M1", "source": "phone"},
+		{"instance": "inst", "id": "M2", "source": "sender"},
+	}
+	if len(entries) != len(want) {
+		t.Fatalf("got %d recovery logs, want %d: %v", len(entries), len(want), entries)
+	}
+	for i, entry := range entries {
+		if entry.Level != zap.InfoLevel {
+			t.Errorf("entry %d level = %v, want info", i, entry.Level)
+		}
+		if got := entry.ContextMap(); !reflect.DeepEqual(got, want[i]) {
+			t.Errorf("entry %d fields = %v, want exactly %v", i, got, want[i])
+		}
+	}
+	for _, entry := range logs.AllUntimed() {
+		line := fmt.Sprint(entry.Message, entry.ContextMap())
+		for _, personal := range []string{"segredo", "Maria", group.User, testStatusViewer.User, testRecoveredChat.User} {
+			if strings.Contains(line, personal) {
+				t.Errorf("log %q leaks %q", line, personal)
+			}
+		}
 	}
 }
 

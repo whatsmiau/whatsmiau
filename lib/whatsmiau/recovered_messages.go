@@ -23,8 +23,14 @@ const (
 	recoveredMessageDelivered = "delivered"
 )
 
-// deliverRecoveredMessage claims a pending message for the copy being handled. It returns 1 when the
-// copy must be handled (first copy, or a message that is not tracked) and 0 when another copy already was.
+// Results of deliverRecoveredMessage.
+const (
+	recoveredCopyDuplicate = 0 // another copy of the message was already handled
+	recoveredCopyUntracked = 1 // no failure was recorded for the message: handle it as usual
+	recoveredCopyClaimed   = 2 // first copy of a message that failed to decrypt: handle it
+)
+
+// deliverRecoveredMessage claims a pending message for the copy being handled.
 var deliverRecoveredMessage = redis.NewScript(`
 local state = redis.call('GET', KEYS[1])
 if state == ARGV[2] then
@@ -36,6 +42,7 @@ if state == ARGV[1] then
 		ttl = tonumber(ARGV[3])
 	end
 	redis.call('SET', KEYS[1], ARGV[2], 'PX', ttl)
+	return 2
 end
 return 1
 `)
@@ -96,14 +103,32 @@ func (r *recoveredMessages) deliver(instance string, evt *events.Message) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), recoveredMessageRedisTimeout)
 	defer cancel()
 	key := recoveredMessageRedisKey(instance, evt.Info.IsFromMe, id)
-	handle, err := deliverRecoveredMessage.Run(ctx, r.redis, []string{key},
+	result, err := deliverRecoveredMessage.Run(ctx, r.redis, []string{key},
 		recoveredMessagePending, recoveredMessageDelivered, recoveredMessageTTL.Milliseconds()).Int()
 	if err != nil {
 		// Handling a copy twice is better than losing the message.
 		zap.L().Warn("failed to check recovered message", zap.String("instance", instance), zap.String("id", string(id)), zap.Error(err))
 		return true
 	}
-	return handle == 1
+	if result == recoveredCopyClaimed {
+		logRecoveredMessage(instance, id, evt)
+	}
+	return result != recoveredCopyDuplicate
+}
+
+// logRecoveredMessage counts the messages that failed to decrypt and were recovered. It carries
+// only identifiers and the source of the copy: never the content, the chat or the sender, which
+// are personal data.
+func logRecoveredMessage(instance string, id types.MessageID, evt *events.Message) {
+	source := "sender"
+	if evt.UnavailableRequestID != "" {
+		source = "phone"
+	}
+	zap.L().Info("recovered undecryptable message",
+		zap.String("instance", instance),
+		zap.String("id", string(id)),
+		zap.String("source", source),
+	)
 }
 
 func (r *recoveredMessages) release(instance string, evt *events.Message) {
