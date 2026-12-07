@@ -109,9 +109,12 @@ func newRecoveredMessages(client redis.Cmdable) *recoveredMessages {
 }
 
 // recoveredMessageRedisKey is the entry of a message. The braces keep the entry and its lock in
-// the same Redis Cluster slot, so the scripts that use both also work on a cluster.
+// the same Redis Cluster slot, so the scripts that use both also work on a cluster. Instance names
+// are chosen by the account and may contain ':', so the name is prefixed with its length: without
+// it, instance "a" with message "false:b" and instance "a:false" with message "b" share a key.
 func recoveredMessageRedisKey(instance string, fromMe bool, id types.MessageID) string {
-	return recoveredMessageKeyPrefix + "{" + instance + ":" + strconv.FormatBool(fromMe) + ":" + string(id) + "}"
+	return recoveredMessageKeyPrefix + "{" + strconv.Itoa(len(instance)) + ":" + instance + ":" +
+		strconv.FormatBool(fromMe) + ":" + string(id) + "}"
 }
 
 func recoveredMessageLockKey(key string) string {

@@ -275,6 +275,23 @@ func TestRecoveredMessagesKeysByInstanceAndDirection(t *testing.T) {
 	}
 }
 
+// Instance names are chosen by the account and may contain ':', so one instance's name followed by
+// another message ID must not spell another instance's key.
+func TestRecoveredMessagesInstanceNamesCannotShareAKey(t *testing.T) {
+	if recoveredMessageRedisKey("acme", false, "false:M1") == recoveredMessageRedisKey("acme:false", false, "M1") {
+		t.Fatal("two instances share a key")
+	}
+
+	r := newTestRecoveredMessages(t)
+	r.expect("acme:false", undecryptable("M1").Info)
+	handleCopy(r, "acme:false", fromSender("M1", text("oi")))
+
+	r.expect("acme", undecryptable("false:M1").Info)
+	if !handleCopy(r, "acme", fromSender("false:M1", text("oi"))) {
+		t.Error("a message was dropped because of another instance")
+	}
+}
+
 func TestRecoveredMessagesForgetsAfterTTL(t *testing.T) {
 	server := testRedis(t)
 	r := trackerOn(t, server)
