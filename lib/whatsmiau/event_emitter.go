@@ -217,12 +217,40 @@ func (s *Whatsmiau) emit(body any, webhook models.InstanceWebhook) {
 	s.emitter <- emitter{url: webhook.Url, headers: webhook.Headers, data: body}
 }
 
+func (s *Whatsmiau) isCurrentClient(id string, client *whatsmeow.Client) bool {
+	current, ok := s.clients.Load(id)
+	return ok && current == client
+}
+
 func (s *Whatsmiau) Handle(id string) whatsmeow.EventHandler {
 	return s.handleClient(id, nil)
 }
 
 func (s *Whatsmiau) handleClient(id string, source *whatsmeow.Client) whatsmeow.EventHandler {
 	return func(evt any) {
+		// Runs before the handler goroutine so the order whatsmeow dispatches in decides which
+		// copy of a recovered message is handled. Events of a client that is no longer the
+		// instance's are left alone: the goroutine discards them, and they must not claim a copy.
+		var claimed *events.Message
+		if source == nil || s.isCurrentClient(id, source) {
+			switch e := evt.(type) {
+			case *events.UndecryptableMessage:
+				s.recoveredMessages.expect(id, e.Info)
+			case *events.Message:
+				if !s.recoveredMessages.deliver(id, e) {
+					zap.L().Debug("dropping second copy of recovered message",
+						zap.String("instance", id),
+						zap.String("id", string(recoveredMessageID(e))),
+						zap.Bool("fromPhone", e.UnavailableRequestID != ""),
+					)
+					return
+				}
+				claimed = e
+			}
+		}
+		// A copy that claimed its message but is discarded before being handled gives the
+		// claim back, so a later copy can still deliver the message.
+		release := func() { s.recoveredMessages.release(id, claimed) }
 		s.handlerSemaphore <- struct{}{}
 		go func() {
 			defer func() {
@@ -235,15 +263,14 @@ func (s *Whatsmiau) handleClient(id string, source *whatsmeow.Client) whatsmeow.
 				}
 				<-s.handlerSemaphore
 			}()
-			if source != nil {
-				current, ok := s.clients.Load(id)
-				if !ok || current != source {
-					return
-				}
+			if source != nil && !s.isCurrentClient(id, source) {
+				release()
+				return
 			}
 			instance := s.getInstanceCached(id)
 			if instance == nil {
 				zap.L().Warn("no instance found for event", zap.String("instance", id))
+				release()
 				return
 			}
 
@@ -367,6 +394,7 @@ func (s *Whatsmiau) handleLoggedOut(id string) {
 	s.deleteClient(id)
 }
 func (s *Whatsmiau) handleMessageEvent(id string, instance *models.Instance, e *events.Message, eventMap map[webhookConfigEvent]bool) {
+	normalizeRecoveredMessage(e)
 	statusFrame := isNonNewsletterStatusFrame(e)
 	if statusFrame && !isStatusReaction(e) {
 		return

@@ -50,6 +50,7 @@ type Whatsmiau struct {
 	handlerSemaphore   chan struct{}
 	pendingSyncs       *xsync.Map[string, *pendingSyncWaiter]
 	syncLocks          *xsync.Map[string, *sync.Mutex]
+	recoveredMessages  *recoveredMessages
 }
 
 var instance *Whatsmiau
@@ -207,6 +208,7 @@ func LoadMiau(ctx context.Context, container *sqlstore.Container) {
 		handlerSemaphore:  make(chan struct{}, env.Env.HandlerSemaphoreSize),
 		pendingSyncs:      xsync.NewMap[string, *pendingSyncWaiter](),
 		syncLocks:         xsync.NewMap[string, *sync.Mutex](),
+		recoveredMessages: newRecoveredMessages(),
 	}
 
 	go instance.startEmitter()
