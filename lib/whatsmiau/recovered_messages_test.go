@@ -3,10 +3,13 @@ package whatsmiau
 import (
 	"context"
 	"reflect"
-	"strconv"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/alicebob/miniredis/v2"
+	"github.com/go-redis/redis/v8"
 	"github.com/puzpuzpuz/xsync/v4"
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waCommon"
@@ -22,7 +25,28 @@ import (
 
 var testRecoveredChat = types.NewJID("5511999999999", types.DefaultUserServer)
 
-// fromSender is the copy whatsmeow emits when the sender's retry decrypts.
+// testRedis starts a Redis server for one test; every tracker built on it shares its state, as
+// the core processes share the production Redis.
+func testRedis(t *testing.T) *miniredis.Miniredis {
+	t.Helper()
+	return miniredis.RunT(t)
+}
+
+// trackerOn is the tracker of one core process using the given Redis.
+func trackerOn(t *testing.T, server *miniredis.Miniredis) *recoveredMessages {
+	t.Helper()
+	client := redis.NewClient(&redis.Options{Addr: server.Addr()})
+	t.Cleanup(func() { _ = client.Close() })
+	return newRecoveredMessages(client)
+}
+
+func newTestRecoveredMessages(t *testing.T) *recoveredMessages {
+	t.Helper()
+	return trackerOn(t, testRedis(t))
+}
+
+// fromSender is the copy whatsmeow emits when the sender's retry decrypts: the retry stanza
+// carries its retry count.
 func fromSender(id string, msg *waE2E.Message) *events.Message {
 	evt := &events.Message{
 		Info: types.MessageInfo{
@@ -33,6 +57,7 @@ func fromSender(id string, msg *waE2E.Message) *events.Message {
 			StanzaTag:     "message",
 		},
 		RawMessage: msg,
+		RetryCount: 1,
 	}
 	return evt.UnwrapRaw()
 }
@@ -68,11 +93,31 @@ func undecryptable(id string) *events.UndecryptableMessage {
 func text(s string) *waE2E.Message { return &waE2E.Message{Conversation: proto.String(s)} }
 
 func TestRecoveredMessagesPassesMessagesThatNeverFailed(t *testing.T) {
-	r := newRecoveredMessages()
+	r := newTestRecoveredMessages(t)
 	for i := 0; i < 3; i++ {
 		if !r.deliver("inst", fromSender("M1", text("oi"))) {
 			t.Fatalf("copy %d of an untracked message was dropped", i+1)
 		}
+	}
+}
+
+// A message that was neither retried nor sent back by the phone cannot be a recovered copy, so
+// the handler must not wait on Redis for it.
+func TestRecoveredMessagesSkipsRedisForRegularMessages(t *testing.T) {
+	server := testRedis(t)
+	r := trackerOn(t, server)
+	regular := fromSender("M1", text("oi"))
+	regular.RetryCount = 0
+
+	before := server.CommandCount()
+	for i := 0; i < 3; i++ {
+		if !r.deliver("inst", regular) {
+			t.Fatalf("regular message %d was dropped", i+1)
+		}
+	}
+	r.release("inst", regular)
+	if got := server.CommandCount() - before; got != 0 {
+		t.Fatalf("regular messages sent %d commands to Redis, want 0", got)
 	}
 }
 
@@ -89,7 +134,7 @@ func TestRecoveredMessagesHandlesOnlyTheFirstCopy(t *testing.T) {
 			func(*testing.T) *events.Message { return fromSender("M1", text("oi")) }},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			r := newRecoveredMessages()
+			r := newTestRecoveredMessages(t)
 			r.expect("inst", undecryptable("M1").Info)
 			if !r.deliver("inst", tt.first(t)) {
 				t.Fatal("first copy was dropped")
@@ -104,7 +149,7 @@ func TestRecoveredMessagesHandlesOnlyTheFirstCopy(t *testing.T) {
 }
 
 func TestRecoveredMessagesKeysByInstanceAndDirection(t *testing.T) {
-	r := newRecoveredMessages()
+	r := newTestRecoveredMessages(t)
 	r.expect("inst", undecryptable("M1").Info)
 	r.deliver("inst", fromSender("M1", text("oi")))
 
@@ -119,34 +164,131 @@ func TestRecoveredMessagesKeysByInstanceAndDirection(t *testing.T) {
 }
 
 func TestRecoveredMessagesForgetsAfterTTL(t *testing.T) {
-	r := newRecoveredMessages()
-	now := testStatusAt
-	r.now = func() time.Time { return now }
+	server := testRedis(t)
+	r := trackerOn(t, server)
 	r.expect("inst", undecryptable("M1").Info)
 	r.deliver("inst", fromSender("M1", text("oi")))
 
-	now = now.Add(recoveredMessageTTL)
+	key := recoveredMessageRedisKey("inst", false, "M1")
+	if ttl := server.TTL(key); ttl <= 0 || ttl > recoveredMessageTTL {
+		t.Fatalf("TTL after delivery = %v, want up to %v", ttl, recoveredMessageTTL)
+	}
+	server.FastForward(recoveredMessageTTL)
+	if server.Exists(key) {
+		t.Fatal("entry did not expire")
+	}
 	if !r.deliver("inst", fromPhone(t, testRecoveredChat, "", "M1", text("oi"))) {
 		t.Error("a copy arriving after the TTL was dropped")
 	}
-	r.expect("inst", undecryptable("M2").Info)
-	if _, ok := r.entries[recoveredMessageKey{instance: "inst", id: "M1"}]; ok {
-		t.Error("expired entry was not pruned")
+}
+
+// Every failed retry announces the message again; that must not extend how long it is kept.
+func TestRecoveredMessagesRepeatedFailureKeepsTTL(t *testing.T) {
+	server := testRedis(t)
+	r := trackerOn(t, server)
+	r.expect("inst", undecryptable("M1").Info)
+	server.FastForward(recoveredMessageTTL - time.Hour)
+	r.expect("inst", undecryptable("M1").Info)
+	if ttl := server.TTL(recoveredMessageRedisKey("inst", false, "M1")); ttl > time.Hour {
+		t.Fatalf("TTL = %v after a repeated failure, want at most 1h", ttl)
 	}
 }
 
-func TestRecoveredMessagesStopsTrackingPastTheLimit(t *testing.T) {
-	r := newRecoveredMessages()
-	for i := 0; i < recoveredMessageLimit; i++ {
-		r.entries[recoveredMessageKey{instance: "inst", id: types.MessageID(strconv.Itoa(i))}] = recoveredMessageEntry{expires: time.Now().Add(time.Hour)}
+// The core restarts on every deploy, and the phone's copy can arrive hours after the sender's:
+// the copy handled before the restart must still drop the one that arrives after it.
+func TestRecoveredMessagesSurviveRestart(t *testing.T) {
+	server := testRedis(t)
+	before := trackerOn(t, server)
+	before.expect("inst", undecryptable("M1").Info)
+	if !before.deliver("inst", fromSender("M1", text("oi"))) {
+		t.Fatal("first copy was dropped")
 	}
+
+	after := trackerOn(t, server)
+	if after.deliver("inst", fromPhone(t, testRecoveredChat, "", "M1", text("oi"))) {
+		t.Fatal("second copy was handled after a restart")
+	}
+}
+
+// A failure announced before a restart still pairs the copies that arrive after it.
+func TestRecoveredMessagesExpectSurvivesRestart(t *testing.T) {
+	server := testRedis(t)
+	trackerOn(t, server).expect("inst", undecryptable("M1").Info)
+
+	after := trackerOn(t, server)
+	if !after.deliver("inst", fromPhone(t, testRecoveredChat, "", "M1", text("oi"))) {
+		t.Fatal("first copy was dropped")
+	}
+	if after.deliver("inst", fromSender("M1", text("oi"))) {
+		t.Fatal("second copy was handled")
+	}
+}
+
+// Copies handled at the same time by different core processes claim the message only once.
+func TestRecoveredMessagesConcurrentCopiesAcrossProcesses(t *testing.T) {
+	server := testRedis(t)
+	trackerOn(t, server).expect("inst", undecryptable("M1").Info)
+
+	const copies = 20
+	trackers := make([]*recoveredMessages, copies)
+	for i := range trackers {
+		trackers[i] = trackerOn(t, server)
+	}
+	var handled atomic.Int32
+	var wg sync.WaitGroup
+	for i := 0; i < copies; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			c := fromSender("M1", text("oi"))
+			if i%2 == 0 {
+				c = fromPhone(t, testRecoveredChat, "", "M1", text("oi"))
+			}
+			if trackers[i].deliver("inst", c) {
+				handled.Add(1)
+			}
+		}(i)
+	}
+	wg.Wait()
+	if got := handled.Load(); got != 1 {
+		t.Fatalf("%d copies were handled, want 1", got)
+	}
+}
+
+// A claim given back by one process can be taken by a copy in another.
+func TestRecoveredMessagesReleaseAcrossProcesses(t *testing.T) {
+	server := testRedis(t)
+	first, second := trackerOn(t, server), trackerOn(t, server)
+	first.expect("inst", undecryptable("M1").Info)
+	phone := fromPhone(t, testRecoveredChat, "", "M1", text("oi"))
+	if !first.deliver("inst", phone) {
+		t.Fatal("first copy was dropped")
+	}
+	first.release("inst", phone)
+	if !second.deliver("inst", fromSender("M1", text("oi"))) {
+		t.Fatal("copy after release was dropped")
+	}
+	if second.deliver("inst", fromSender("M1", text("oi"))) {
+		t.Fatal("third copy was handled")
+	}
+}
+
+// Without Redis the message is handled: a duplicate is better than a lost message.
+func TestRecoveredMessagesRedisDownHandlesTheMessage(t *testing.T) {
+	server := testRedis(t)
+	r := trackerOn(t, server)
 	r.expect("inst", undecryptable("M1").Info)
-	if len(r.entries) != recoveredMessageLimit {
-		t.Fatalf("entries = %d, want the limit %d", len(r.entries), recoveredMessageLimit)
-	}
 	r.deliver("inst", fromSender("M1", text("oi")))
-	if !r.deliver("inst", fromSender("M1", text("oi"))) {
-		t.Error("an untracked message was dropped")
+	server.Close()
+
+	start := time.Now()
+	r.expect("inst", undecryptable("M2").Info)
+	if !r.deliver("inst", fromPhone(t, testRecoveredChat, "", "M1", text("oi"))) {
+		t.Fatal("copy was dropped while Redis was down")
+	}
+	r.release("inst", fromSender("M1", text("oi")))
+	if elapsed := time.Since(start); elapsed > 3*recoveredMessageRedisTimeout {
+		t.Fatalf("calls with Redis down took %v", elapsed)
 	}
 }
 
@@ -163,7 +305,7 @@ func TestRecoveredMessagesMatchesEditsByStanzaID(t *testing.T) {
 		t.Fatalf("whatsmeow kept Info.ID = %q; this test expects it to point at the edited message", phone.Info.ID)
 	}
 
-	r := newRecoveredMessages()
+	r := newTestRecoveredMessages(t)
 	r.expect("inst", undecryptable("EDIT1").Info)
 	if !r.deliver("inst", fromSender("EDIT1", edit)) {
 		t.Fatal("first copy of the edit was dropped")
@@ -174,10 +316,12 @@ func TestRecoveredMessagesMatchesEditsByStanzaID(t *testing.T) {
 }
 
 func TestRecoveredMessagesNilIsInert(t *testing.T) {
-	var r *recoveredMessages
-	r.expect("inst", undecryptable("M1").Info)
-	if !r.deliver("inst", fromSender("M1", text("oi"))) {
-		t.Error("nil tracker dropped a message")
+	for name, r := range map[string]*recoveredMessages{"nil tracker": nil, "nil redis": newRecoveredMessages(nil)} {
+		r.expect("inst", undecryptable("M1").Info)
+		if !r.deliver("inst", fromSender("M1", text("oi"))) || !r.deliver("inst", fromSender("M1", text("oi"))) {
+			t.Errorf("%s dropped a message", name)
+		}
+		r.release("inst", fromSender("M1", text("oi")))
 	}
 }
 
@@ -244,7 +388,7 @@ func TestEventHandlerEmitsRecoveredMessageOnce(t *testing.T) {
 		instanceCache:     xsync.NewMap[string, models.Instance](),
 		emitter:           make(chan emitter, 10),
 		handlerSemaphore:  make(chan struct{}, 10),
-		recoveredMessages: newRecoveredMessages(),
+		recoveredMessages: newTestRecoveredMessages(t),
 	}
 	s.clients.Store("inst", &whatsmeow.Client{})
 	s.instanceCache.Store("inst", instance)
@@ -284,7 +428,7 @@ func (r *recoveredTestRepo) Update(_ context.Context, _ string, i *models.Instan
 }
 func (r *recoveredTestRepo) Delete(context.Context, string) error { return nil }
 
-func recoveredHandlerHarness() (*Whatsmiau, models.Instance) {
+func recoveredHandlerHarness(t *testing.T) (*Whatsmiau, models.Instance) {
 	enabled := true
 	instance := models.Instance{ID: "inst", Webhook: models.InstanceWebhook{Enabled: &enabled, Url: "http://webhook.test", Events: []string{"MESSAGES_UPSERT"}}}
 	s := &Whatsmiau{
@@ -293,7 +437,7 @@ func recoveredHandlerHarness() (*Whatsmiau, models.Instance) {
 		repo:              &recoveredTestRepo{},
 		emitter:           make(chan emitter, 10),
 		handlerSemaphore:  make(chan struct{}, 10),
-		recoveredMessages: newRecoveredMessages(),
+		recoveredMessages: newTestRecoveredMessages(t),
 	}
 	return s, instance
 }
@@ -323,7 +467,7 @@ func emittedIDs(s *Whatsmiau) []string {
 // A copy from a client that was replaced is discarded by the handler; it must not keep the
 // current client's copy from reaching the webhook.
 func TestRecoveredMessageFromReplacedClientDoesNotClaimIt(t *testing.T) {
-	s, instance := recoveredHandlerHarness()
+	s, instance := recoveredHandlerHarness(t)
 	s.instanceCache.Store("inst", instance)
 	stale, current := &whatsmeow.Client{}, &whatsmeow.Client{}
 	s.clients.Store("inst", current)
@@ -341,7 +485,7 @@ func TestRecoveredMessageFromReplacedClientDoesNotClaimIt(t *testing.T) {
 // A copy discarded because the instance could not be loaded gives its claim back, so the
 // next copy still delivers the message.
 func TestRecoveredMessageDiscardedCopyIsReleased(t *testing.T) {
-	s, instance := recoveredHandlerHarness()
+	s, instance := recoveredHandlerHarness(t)
 	s.clients.Store("inst", &whatsmeow.Client{})
 	handle := s.Handle("inst")
 

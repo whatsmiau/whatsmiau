@@ -211,7 +211,7 @@ func LoadMiau(ctx context.Context, container *sqlstore.Container) {
 		handlerSemaphore:  make(chan struct{}, env.Env.HandlerSemaphoreSize),
 		pendingSyncs:      xsync.NewMap[string, *pendingSyncWaiter](),
 		syncLocks:         xsync.NewMap[string, *sync.Mutex](),
-		recoveredMessages: newRecoveredMessages(),
+		recoveredMessages: newRecoveredMessages(services.Redis()),
 	}
 
 	go instance.startEmitter()
