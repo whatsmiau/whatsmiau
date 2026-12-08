@@ -26,5 +26,6 @@ func V1(group *echo.Group) {
 	MessageEVO(group.Group("/message"))
 	GroupEVO(group.Group("/group"))
 	Webhook(group.Group("/webhook"))
+	Meta(group.Group("/meta"))
 	ContactEVO(group.Group("/contact/fetchAll"))
 }
