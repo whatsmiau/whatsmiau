@@ -18,6 +18,7 @@ var _ interfaces.InstanceExistenceRepository = (*RedisInstance)(nil)
 
 var ErrorNotFound = errors.New("not found")
 var ErrorAlreadyExists = errors.New("instance already exists")
+var ErrPhoneNumberInUse = errors.New("cloud phone number is already linked to another instance")
 
 type RedisInstance struct {
 	db *redis.Client
@@ -25,6 +26,12 @@ type RedisInstance struct {
 
 func (s *RedisInstance) key(id string) string {
 	return fmt.Sprintf("instance_%s", id)
+}
+
+// phoneKey maps a Cloud API phone_number_id to its instance so Meta webhooks can be routed.
+// It must not start with "instance_", which List scans.
+func (s *RedisInstance) phoneKey(phoneNumberID string) string {
+	return fmt.Sprintf("cloud_phone_%s", phoneNumberID)
 }
 
 func NewRedis(client *redis.Client) *RedisInstance {
@@ -42,14 +49,46 @@ func (s *RedisInstance) Create(ctx context.Context, instance *models.Instance) e
 	if err != nil {
 		return err
 	}
+
+	phoneKey := ""
+	if instance.IsCloud() && instance.Cloud != nil {
+		phoneKey = s.phoneKey(instance.Cloud.PhoneNumberID)
+		claimed, err := s.db.SetNX(ctx, phoneKey, instance.ID, 0).Result()
+		if err != nil {
+			return err
+		}
+		if !claimed {
+			return ErrPhoneNumberInUse
+		}
+	}
+
 	created, err := s.db.SetNX(ctx, s.key(instance.ID), data, 0).Result()
+	if err == nil && !created {
+		err = ErrorAlreadyExists
+	}
+	if err != nil && phoneKey != "" {
+		s.db.Del(ctx, phoneKey)
+	}
+	return err
+}
+
+// FindByPhoneNumberID returns the cloud instance linked to a Cloud API phone_number_id.
+func (s *RedisInstance) FindByPhoneNumberID(ctx context.Context, phoneNumberID string) (*models.Instance, error) {
+	id, err := s.db.Get(ctx, s.phoneKey(phoneNumberID)).Result()
+	if errors.Is(err, redis.Nil) {
+		return nil, ErrorNotFound
+	}
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if !created {
-		return ErrorAlreadyExists
+	result, err := s.List(ctx, id)
+	if err != nil {
+		return nil, err
 	}
-	return nil
+	if len(result) == 0 {
+		return nil, ErrorNotFound
+	}
+	return &result[0], nil
 }
 
 func (s *RedisInstance) Update(ctx context.Context, id string, toUpdate *models.Instance) (*models.Instance, error) {
@@ -250,12 +289,25 @@ func (s *RedisInstance) Delete(ctx context.Context, id string) error {
 		return ErrInstanceIDEmpty
 	}
 
+	existing, err := s.List(ctx, id)
+	if err != nil {
+		return err
+	}
+
 	deleted, err := s.db.Del(ctx, s.key(id)).Result()
 	if err != nil {
 		return err
 	}
 	if deleted == 0 {
 		return ErrorNotFound
+	}
+
+	if len(existing) > 0 && existing[0].IsCloud() && existing[0].Cloud != nil {
+		phoneKey := s.phoneKey(existing[0].Cloud.PhoneNumberID)
+		// Only release the number if it still points to this instance.
+		if owner, err := s.db.Get(ctx, phoneKey).Result(); err == nil && owner == id {
+			s.db.Del(ctx, phoneKey)
+		}
 	}
 	return nil
 }

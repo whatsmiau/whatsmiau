@@ -284,3 +284,49 @@ func TestUpdateOnlyTouchesBase64WhenProvided(t *testing.T) {
 		t.Fatalf("explicit false was not persisted: %v", updated.Webhook.Base64)
 	}
 }
+
+func cloudInstance(id, phoneNumberID string) *models.Instance {
+	return &models.Instance{
+		ID:       id,
+		Provider: models.ProviderCloud,
+		Cloud:    &models.InstanceCloud{WabaID: "waba", PhoneNumberID: phoneNumberID, AccessToken: "enc:v1:x"},
+	}
+}
+
+func TestCloudPhoneIndex(t *testing.T) {
+	repo, client, _ := newTestRepository(t)
+	ctx := context.Background()
+
+	if err := repo.Create(ctx, cloudInstance("a", "111")); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	found, err := repo.FindByPhoneNumberID(ctx, "111")
+	if err != nil || found.ID != "a" {
+		t.Fatalf("FindByPhoneNumberID = %v, %v", found, err)
+	}
+
+	if err := repo.Create(ctx, cloudInstance("b", "111")); !errors.Is(err, ErrPhoneNumberInUse) {
+		t.Fatalf("same phone on another instance: err = %v", err)
+	}
+	if exists, _ := client.Exists(ctx, repo.key("b")).Result(); exists != 0 {
+		t.Fatal("instance b must not be stored when its phone is taken")
+	}
+
+	// A failed instance write must release the phone claim.
+	if err := repo.Create(ctx, cloudInstance("a", "222")); !errors.Is(err, ErrorAlreadyExists) {
+		t.Fatalf("duplicate id: err = %v", err)
+	}
+	if _, err := repo.FindByPhoneNumberID(ctx, "222"); !errors.Is(err, ErrorNotFound) {
+		t.Fatalf("phone 222 must be released, err = %v", err)
+	}
+
+	if err := repo.Delete(ctx, "a"); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+	if _, err := repo.FindByPhoneNumberID(ctx, "111"); !errors.Is(err, ErrorNotFound) {
+		t.Fatalf("phone 111 must be released on delete, err = %v", err)
+	}
+	if err := repo.Create(ctx, cloudInstance("c", "111")); err != nil {
+		t.Fatalf("reuse released phone: %v", err)
+	}
+}

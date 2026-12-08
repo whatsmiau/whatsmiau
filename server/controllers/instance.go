@@ -3,6 +3,7 @@ package controllers
 import (
 	"encoding/base64"
 	"errors"
+	"github.com/verbeux-ai/whatsmiau/lib/secret"
 	"math/rand/v2"
 	"net/http"
 	"strings"
@@ -76,7 +77,28 @@ func (s *Instance) Create(ctx echo.Context) error {
 		return utils.HTTPFail(ctx, http.StatusBadRequest, err, err.Error())
 	}
 
-	if len(request.ProxyHost) <= 0 && len(env.Env.ProxyAddresses) > 0 {
+	if request.Instance.IsCloud() {
+		if request.Instance.Cloud == nil {
+			return utils.HTTPFail(ctx, http.StatusBadRequest, errors.New("cloud credentials are required"), "cloud credentials are required for provider cloud")
+		}
+		if request.Migration != nil {
+			return utils.HTTPFail(ctx, http.StatusBadRequest, errors.New("migration is not supported"), "migration is not supported for provider cloud")
+		}
+		key, err := secret.ParseKey(env.Env.CloudTokenEncKey)
+		if err != nil {
+			zap.L().Error("cloud token encryption key", zap.Error(err))
+			return utils.HTTPFail(ctx, http.StatusInternalServerError, err, "cloud provider is not configured")
+		}
+		sealed, err := secret.Seal(key, request.Instance.Cloud.AccessToken)
+		if err != nil {
+			return utils.HTTPFail(ctx, http.StatusInternalServerError, err, "failed to protect cloud credentials")
+		}
+		request.Instance.Cloud.AccessToken = sealed
+	} else if request.Instance.Cloud != nil {
+		return utils.HTTPFail(ctx, http.StatusBadRequest, errors.New("cloud credentials require provider cloud"), "cloud credentials require provider cloud")
+	}
+
+	if !request.Instance.IsCloud() && len(request.ProxyHost) <= 0 && len(env.Env.ProxyAddresses) > 0 {
 		rd := rand.IntN(len(env.Env.ProxyAddresses))
 		proxyUrl := env.Env.ProxyAddresses[rd]
 
@@ -89,6 +111,9 @@ func (s *Instance) Create(ctx echo.Context) error {
 
 	c := ctx.Request().Context()
 	if err := s.repo.Create(c, request.Instance); err != nil {
+		if errors.Is(err, instances.ErrPhoneNumberInUse) {
+			return utils.HTTPFail(ctx, http.StatusConflict, err, err.Error())
+		}
 		zap.L().Error("failed to create instance", zap.Error(err))
 		return utils.HTTPFail(ctx, http.StatusInternalServerError, err, "failed to create instance")
 	}
@@ -112,6 +137,7 @@ func (s *Instance) Create(ctx echo.Context) error {
 		})
 	}
 
+	request.Instance.HideCloudToken()
 	return ctx.JSON(http.StatusCreated, dto.CreateInstanceResponse{
 		Instance: request.Instance,
 	})
@@ -205,6 +231,7 @@ func (s *Instance) Update(ctx echo.Context) error {
 		s.whatsmiau.ApplyPresence(request.ID, *request.AlwaysOnline)
 	}
 
+	instance.HideCloudToken()
 	return ctx.JSON(http.StatusCreated, dto.UpdateInstanceResponse{
 		Instance: instance,
 	})
@@ -247,6 +274,7 @@ func (s *Instance) List(ctx echo.Context) error {
 		}
 
 		instance.Webhook.Headers = nil
+		instance.HideCloudToken()
 
 		response = append(response, dto.ListInstancesResponse{
 			Instance:     &instance,
