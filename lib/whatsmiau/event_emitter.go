@@ -53,6 +53,11 @@ func (s *Whatsmiau) getInstance(id string) *models.Instance {
 	return &res[0]
 }
 
+// Instance returns the stored instance (cached for a few seconds), or nil when it does not exist.
+func (s *Whatsmiau) Instance(id string) *models.Instance {
+	return s.getInstanceCached(id)
+}
+
 func (s *Whatsmiau) getInstanceCached(id string) *models.Instance {
 	instanceCached, ok := s.instanceCache.Load(id)
 	if ok {

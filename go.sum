@@ -267,6 +267,8 @@ github.com/valyala/fasttemplate v1.2.2 h1:lxLXG0uE3Qnshl9QyaK6XJxMXlQZELvChBOCmQ
 github.com/valyala/fasttemplate v1.2.2/go.mod h1:KHLXt3tVN2HBp8eijSv/kGJopbvo7S+qRAEEKiv+SiQ=
 github.com/vektah/gqlparser/v2 v2.5.27 h1:RHPD3JOplpk5mP5JGX8RKZkt2/Vwj/PZv0HxTdwFp0s=
 github.com/vektah/gqlparser/v2 v2.5.27/go.mod h1:D1/VCZtV3LPnQrcPBeR/q5jkSQIPti0uYCP/RI0gIeo=
+github.com/verbeux-ai/whatsapp-business v0.0.2-0.20261005143142-1a0c7e8db3e6 h1:zxBLl8F/jFniHjF89AK+lpQMhhl0MB2dITQGLfDismY=
+github.com/verbeux-ai/whatsapp-business v0.0.2-0.20261005143142-1a0c7e8db3e6/go.mod h1:4yaNbUtCu++V+PfU8Jl6NCSCUaPaGTa5BvJqLOSu6F4=
 github.com/whatsmiau/whatsmeow v1.3.10-0.20261128135409-f9aa6370245c h1:5xhoGVCOBL2K8g3w3pCYX0yZz7tvBBo/QM/igVgPzZY=
 github.com/whatsmiau/whatsmeow v1.3.10-0.20261128135409-f9aa6370245c/go.mod h1:TKRAFuSv4sL/RD8LmY4+MRe0xfqlMuYZeXjCSIb2lPk=
 github.com/xrash/smetrics v0.0.0-20201216005158-039620a65673 h1:bAn7/zixMGCfxrRTfdpNzjtPYqr8smhKouy9mxVdGPU=

@@ -70,6 +70,11 @@ func (s *Message) SendText(ctx echo.Context) error {
 		return utils.HTTPFail(ctx, http.StatusBadRequest, err, "invalid quoted participant format")
 	}
 
+	c := ctx.Request().Context()
+	if instance := s.whatsmiau.Instance(request.InstanceID); instance != nil && instance.IsCloud() {
+		return s.sendCloudText(ctx, instance, &request, jid)
+	}
+
 	sendText := &whatsmiau.SendText{
 		Text:             request.Text,
 		InstanceID:       request.InstanceID,
@@ -86,7 +91,6 @@ func (s *Message) SendText(ctx echo.Context) error {
 		LinkPreviewLarge:       request.LinkPreviewLarge,
 	}
 
-	c := ctx.Request().Context()
 	if err := s.whatsmiau.ChatPresence(&whatsmiau.ChatPresenceRequest{
 		InstanceID: request.InstanceID,
 		RemoteJID:  jid,

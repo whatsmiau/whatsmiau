@@ -19,6 +19,7 @@ type E struct {
 	ApiKey string `env:"API_KEY" envDefault:""`
 	// CloudTokenEncKey seals official Cloud API tokens at rest (base64, 32 bytes).
 	CloudTokenEncKey string `env:"CLOUD_TOKEN_ENC_KEY"`
+	MetaGraphURL     string `env:"META_GRAPH_URL" envDefault:"https://graph.facebook.com/v25.0"`
 	DBDialect        string `env:"DIALECT_DB" envDefault:"sqlite3"`                   // sqlite3 or postgres
 	DBURL            string `env:"DB_URL" envDefault:"file:data.db?_foreign_keys=on"` // "postgres://<user>:<pass>@<host>:<port>/<DB>?sslmode=disable
 

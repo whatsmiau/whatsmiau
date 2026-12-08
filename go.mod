@@ -29,6 +29,7 @@ require (
 	github.com/swaggo/echo-swagger v1.5.2
 	github.com/swaggo/swag v1.16.6
 	github.com/urfave/cli/v2 v2.25.1
+	github.com/verbeux-ai/whatsapp-business v0.0.2-0.20261005143142-1a0c7e8db3e6
 	go.mau.fi/whatsmeow v0.0.0-20260609091626-4e622162b959
 	go.uber.org/zap v1.27.0
 	golang.org/x/image v0.45.0
