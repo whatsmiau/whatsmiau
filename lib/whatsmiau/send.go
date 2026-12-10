@@ -83,7 +83,7 @@ func (s *Whatsmiau) SendText(ctx context.Context, data *SendText) (*SendTextResp
 	// mentionsEveryOne uses the classic E2E path with ContextInfo.NonJIDMentions=1
 	// (same approach mautrix-whatsapp uses for @room). The message body must
 	// contain the literal "@all" for the client to render the highlight.
-	res, err := client.SendMessage(ctx, *data.RemoteJID, buildSendTextMessage(data, mentioned, everyone), linkPreviewSendExtra(data.linkPreviewInfo)...)
+	res, err := sendChatMessage(ctx, client, *data.RemoteJID, buildSendTextMessage(data, mentioned, everyone), linkPreviewSendExtra(data.linkPreviewInfo)...)
 	if err != nil {
 		return nil, err
 	}
@@ -360,7 +360,7 @@ func (s *Whatsmiau) SendAudio(ctx context.Context, data *SendAudioRequest) (*Sen
 	}
 	audio.ContextInfo = mediaContextInfo(resolved, buildContextInfo(data.Quote, mentioned, everyone))
 
-	res, err := client.SendMessage(ctx, *data.RemoteJID, &waE2E.Message{
+	res, err := sendChatMessage(ctx, client, *data.RemoteJID, &waE2E.Message{
 		AudioMessage: &audio,
 	}, mediaSendExtra(resolved, uploaded)...)
 	if err != nil {
@@ -438,7 +438,7 @@ func (s *Whatsmiau) SendDocument(ctx context.Context, data *SendDocumentRequest)
 	}
 	doc.ContextInfo = mediaContextInfo(resolved, buildContextInfo(data.Quote, mentioned, everyone))
 
-	res, err := client.SendMessage(ctx, *data.RemoteJID, &waE2E.Message{
+	res, err := sendChatMessage(ctx, client, *data.RemoteJID, &waE2E.Message{
 		DocumentMessage: &doc,
 	}, mediaSendExtra(resolved, uploaded)...)
 	if err != nil {
@@ -514,7 +514,7 @@ func (s *Whatsmiau) SendImage(ctx context.Context, data *SendImageRequest) (*Sen
 	}
 	doc.ContextInfo = mediaContextInfo(resolved, buildContextInfo(data.Quote, mentioned, everyone))
 
-	res, err := client.SendMessage(ctx, *data.RemoteJID, &waE2E.Message{
+	res, err := sendChatMessage(ctx, client, *data.RemoteJID, &waE2E.Message{
 		ImageMessage: &doc,
 	}, mediaSendExtra(resolved, uploaded)...)
 	if err != nil {
@@ -703,7 +703,7 @@ func (s *Whatsmiau) SendList(ctx context.Context, data *SendListRequest) (*SendL
 		}},
 	}}
 
-	res, err := client.SendMessage(ctx, *data.RemoteJID, message, whatsmeow.SendRequestExtra{
+	res, err := sendChatMessage(ctx, client, *data.RemoteJID, message, whatsmeow.SendRequestExtra{
 		AdditionalNodes: &extraNodes,
 	})
 	if err != nil {
@@ -834,7 +834,7 @@ func (s *Whatsmiau) SendButtons(ctx context.Context, data *SendButtonsRequestDat
 		}},
 	}}
 
-	res, err := client.SendMessage(ctx, *data.RemoteJID, message, whatsmeow.SendRequestExtra{
+	res, err := sendChatMessage(ctx, client, *data.RemoteJID, message, whatsmeow.SendRequestExtra{
 		AdditionalNodes: &extraNodes,
 	})
 	if err != nil {
@@ -913,7 +913,7 @@ func (s *Whatsmiau) SendURLButtons(ctx context.Context, data *SendURLButtonsRequ
 		}},
 	}}
 
-	res, err := client.SendMessage(ctx, *data.RemoteJID, message, whatsmeow.SendRequestExtra{
+	res, err := sendChatMessage(ctx, client, *data.RemoteJID, message, whatsmeow.SendRequestExtra{
 		AdditionalNodes: &extraNodes,
 	})
 	if err != nil {
@@ -1043,7 +1043,7 @@ func (s *Whatsmiau) SendPixPayment(ctx context.Context, data *SendPixPaymentRequ
 		},
 	}}
 
-	res, err := client.SendMessage(ctx, *data.RemoteJID, message, whatsmeow.SendRequestExtra{
+	res, err := sendChatMessage(ctx, client, *data.RemoteJID, message, whatsmeow.SendRequestExtra{
 		AdditionalNodes: &extraNodes,
 	})
 	if err != nil {

@@ -145,4 +145,4 @@ require (
 	gopkg.in/yaml.v3 v3.0.1 // indirect
 )
 
-replace go.mau.fi/whatsmeow => github.com/whatsmiau/whatsmeow v1.4.1
+replace go.mau.fi/whatsmeow => github.com/whatsmiau/whatsmeow v1.4.2
