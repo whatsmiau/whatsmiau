@@ -80,7 +80,7 @@ func (s *Whatsmiau) SendVideo(ctx context.Context, data *SendVideoRequest) (*Sen
 		video.GifPlayback = proto.Bool(true)
 	}
 
-	res, err := client.SendMessage(ctx, resolved, &waE2E.Message{VideoMessage: &video}, mediaSendExtra(resolved, uploaded)...)
+	res, err := sendChatMessage(ctx, client, resolved, &waE2E.Message{VideoMessage: &video}, mediaSendExtra(resolved, uploaded)...)
 	if err != nil {
 		return nil, err
 	}
@@ -144,7 +144,7 @@ func (s *Whatsmiau) SendPtv(ctx context.Context, data *SendPtvRequest) (*SendPtv
 		ContextInfo:     buildContextInfo(data.Quote, mentioned, everyone),
 	}
 
-	res, err := client.SendMessage(ctx, resolved, &waE2E.Message{PtvMessage: &video}, mediaSendExtra(resolved, uploaded)...)
+	res, err := sendChatMessage(ctx, client, resolved, &waE2E.Message{PtvMessage: &video}, mediaSendExtra(resolved, uploaded)...)
 	if err != nil {
 		return nil, err
 	}
@@ -204,7 +204,7 @@ func (s *Whatsmiau) SendSticker(ctx context.Context, data *SendStickerRequest) (
 		ContextInfo:   mediaContextInfo(resolved, buildContextInfo(data.Quote, mentioned, everyone)),
 	}
 
-	res, err := client.SendMessage(ctx, resolved, &waE2E.Message{StickerMessage: &sticker}, mediaSendExtra(resolved, uploaded)...)
+	res, err := sendChatMessage(ctx, client, resolved, &waE2E.Message{StickerMessage: &sticker}, mediaSendExtra(resolved, uploaded)...)
 	if err != nil {
 		return nil, err
 	}
@@ -259,7 +259,7 @@ func (s *Whatsmiau) SendLocation(ctx context.Context, data *SendLocationRequest)
 		loc.Address = proto.String(data.Address)
 	}
 
-	res, err := client.SendMessage(ctx, resolved, &waE2E.Message{LocationMessage: loc})
+	res, err := sendChatMessage(ctx, client, resolved, &waE2E.Message{LocationMessage: loc})
 	if err != nil {
 		return nil, err
 	}
@@ -338,7 +338,7 @@ func (s *Whatsmiau) SendContact(ctx context.Context, data *SendContactRequest) (
 		}
 	}
 
-	res, err := client.SendMessage(ctx, resolved, msg)
+	res, err := sendChatMessage(ctx, client, resolved, msg)
 	if err != nil {
 		return nil, err
 	}
@@ -404,7 +404,7 @@ func (s *Whatsmiau) SendPoll(ctx context.Context, data *SendPollRequest) (*SendP
 	pollMsg := client.BuildPollCreation(data.Name, data.Values, data.SelectableCount)
 	pollMsg.PollCreationMessage.ContextInfo = buildContextInfo(data.Quote, mentioned, everyone)
 
-	res, err := client.SendMessage(ctx, resolved, pollMsg)
+	res, err := sendChatMessage(ctx, client, resolved, pollMsg)
 	if err != nil {
 		return nil, err
 	}

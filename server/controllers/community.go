@@ -94,10 +94,11 @@ func (s *Community) CreateSubGroup(ctx echo.Context) error {
 	}
 
 	resp, err := s.whatsmiau.CreateCommunitySubGroup(ctx.Request().Context(), &whatsmiau.CreateSubGroupRequest{
-		InstanceID:   request.InstanceID,
-		Subject:      request.Subject,
-		ParentJID:    parentJid,
-		Participants: request.Participants,
+		InstanceID:             request.InstanceID,
+		Subject:                request.Subject,
+		ParentJID:              parentJid,
+		Participants:           request.Participants,
+		MemberShareHistoryMode: request.MemberShareHistoryMode,
 	})
 	if err != nil {
 		zap.L().Error("Whatsmiau.CreateCommunitySubGroup failed", zap.Error(err))

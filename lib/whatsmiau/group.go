@@ -112,9 +112,44 @@ type CreateGroupRequest struct {
 	Description         string
 	Participants        []string
 	PromoteParticipants bool
+	// MemberShareHistoryMode is all_member_share (default when empty) or admin_share.
+	MemberShareHistoryMode string
+}
+
+// memberShareHistoryMode maps the API value to whatsmeow's. Empty stays empty, so whatsmeow
+// applies its own default (all_member_share).
+func memberShareHistoryMode(mode string) (types.GroupMemberShareGroupHistoryMode, error) {
+	switch mode {
+	case "":
+		return "", nil
+	case string(types.GroupMemberShareGroupHistoryModeAllMember):
+		return types.GroupMemberShareGroupHistoryModeAllMember, nil
+	case string(types.GroupMemberShareGroupHistoryModeAdmin):
+		return types.GroupMemberShareGroupHistoryModeAdmin, nil
+	default:
+		return "", fmt.Errorf("%w: %q", ErrInvalidMemberShareHistoryMode, mode)
+	}
+}
+
+// createGroupReq builds the whatsmeow request for a group, or a community sub group when parent is set.
+func createGroupReq(subject string, participants []types.JID, parent *types.JID, shareMode types.GroupMemberShareGroupHistoryMode) whatsmeow.ReqCreateGroup {
+	req := whatsmeow.ReqCreateGroup{
+		Name:                        subject,
+		Participants:                participants,
+		MemberShareGroupHistoryMode: shareMode,
+	}
+	if parent != nil {
+		req.LinkedParentJID = *parent
+	}
+	return req
 }
 
 func (s *Whatsmiau) CreateGroup(ctx context.Context, req *CreateGroupRequest) (*GroupInfoResponse, error) {
+	shareMode, err := memberShareHistoryMode(req.MemberShareHistoryMode)
+	if err != nil {
+		return nil, err
+	}
+
 	client, ok := s.clients.Load(req.InstanceID)
 	if !ok {
 		return nil, whatsmeow.ErrClientIsNil
@@ -125,10 +160,7 @@ func (s *Whatsmiau) CreateGroup(ctx context.Context, req *CreateGroupRequest) (*
 		return nil, err
 	}
 
-	created, err := client.CreateGroup(ctx, whatsmeow.ReqCreateGroup{
-		Name:         req.Subject,
-		Participants: participantJids,
-	})
+	created, err := client.CreateGroup(ctx, createGroupReq(req.Subject, participantJids, nil, shareMode))
 	if err != nil {
 		return nil, fmt.Errorf("failed to create group: %w", err)
 	}
@@ -607,9 +639,19 @@ type CreateSubGroupRequest struct {
 	Subject      string
 	ParentJID    *types.JID
 	Participants []string
+	// MemberShareHistoryMode is all_member_share (default when empty) or admin_share.
+	MemberShareHistoryMode string
 }
 
 func (s *Whatsmiau) CreateCommunitySubGroup(ctx context.Context, req *CreateSubGroupRequest) (*GroupInfoResponse, error) {
+	shareMode, err := memberShareHistoryMode(req.MemberShareHistoryMode)
+	if err != nil {
+		return nil, err
+	}
+	if req.ParentJID == nil {
+		return nil, fmt.Errorf("parent community jid is required")
+	}
+
 	client, ok := s.clients.Load(req.InstanceID)
 	if !ok {
 		return nil, whatsmeow.ErrClientIsNil
@@ -620,13 +662,7 @@ func (s *Whatsmiau) CreateCommunitySubGroup(ctx context.Context, req *CreateSubG
 		return nil, err
 	}
 
-	created, err := client.CreateGroup(ctx, whatsmeow.ReqCreateGroup{
-		Name:         req.Subject,
-		Participants: participantJids,
-		GroupLinkedParent: types.GroupLinkedParent{
-			LinkedParentJID: *req.ParentJID,
-		},
-	})
+	created, err := client.CreateGroup(ctx, createGroupReq(req.Subject, participantJids, req.ParentJID, shareMode))
 	if err != nil {
 		return nil, fmt.Errorf("failed to create sub group: %w", err)
 	}
@@ -797,6 +833,8 @@ type SetGroupAddModeRequest struct {
 }
 
 var ErrGroupAddModeRequiresCommunity = errors.New("group add mode requires a community parent")
+
+var ErrInvalidMemberShareHistoryMode = errors.New("memberShareHistoryMode must be all_member_share or admin_share")
 
 type groupAddModeClient interface {
 	GetGroupInfo(context.Context, types.JID) (*types.GroupInfo, error)

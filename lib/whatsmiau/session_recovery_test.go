@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/puzpuzpuz/xsync/v4"
+	"github.com/verbeux-ai/whatsmiau/env"
 	"github.com/verbeux-ai/whatsmiau/models"
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/store"
@@ -178,5 +179,19 @@ func TestLateLogoutDoesNotDeleteReplacementClient(t *testing.T) {
 	current, ok := service.clients.Load("instance")
 	if !ok || current != newClient || newDevice.Deleted || newContainer.deletes != 0 || oldContainer.deletes != 0 {
 		t.Fatal("a delayed logout modified the replacement session")
+	}
+}
+
+func TestNewWhatsmeowClientFollowsMessageRerequestFromPhoneEnv(t *testing.T) {
+	previous := env.Env.MessageRerequestFromPhone
+	t.Cleanup(func() { env.Env.MessageRerequestFromPhone = previous })
+
+	for _, enabled := range []bool{true, false} {
+		env.Env.MessageRerequestFromPhone = enabled
+		device, _ := recoveryDevice("5511999999009")
+		client := newWhatsmeowClient(device, nil)
+		if client.AutomaticMessageRerequestFromPhone != enabled {
+			t.Fatalf("AutomaticMessageRerequestFromPhone = %v, want %v", client.AutomaticMessageRerequestFromPhone, enabled)
+		}
 	}
 }

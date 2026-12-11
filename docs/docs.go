@@ -9028,6 +9028,14 @@ const docTemplate = `{
                 "subject"
             ],
             "properties": {
+                "memberShareHistoryMode": {
+                    "description": "Who can share recent message history with new members: all_member_share (default) or admin_share.",
+                    "type": "string",
+                    "enum": [
+                        "all_member_share",
+                        "admin_share"
+                    ]
+                },
                 "parentJid": {
                     "type": "string"
                 },
@@ -9053,6 +9061,14 @@ const docTemplate = `{
             "properties": {
                 "description": {
                     "type": "string"
+                },
+                "memberShareHistoryMode": {
+                    "description": "Who can share recent message history with new members: all_member_share (default) or admin_share.",
+                    "type": "string",
+                    "enum": [
+                        "all_member_share",
+                        "admin_share"
+                    ]
                 },
                 "participants": {
                     "type": "array",

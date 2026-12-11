@@ -41,6 +41,8 @@ type E struct {
 	HandlerSemaphoreSize int `env:"HANDLER_SEMAPHORE_SIZE" envDefault:"512"`
 	EmitterWorkers       int `env:"EMITTER_WORKERS" envDefault:"50"`
 
+	MessageRerequestFromPhone bool `env:"MESSAGE_REREQUEST_FROM_PHONE" envDefault:"true"`
+
 	ProxyAddresses          []string `env:"PROXY_ADDRESSES" envDefault:""`      // random choices proxies ex: <SOCKS5|HTTP|HTTPS>://<username>:<password>@<host>:<port>
 	ProxyStrategy           string   `env:"PROXY_STRATEGY" envDefault:"RANDOM"` // todo: implement BALANCED
 	ProxyNoMedia            bool     `env:"PROXY_NO_MEDIA" envDefault:"false"`

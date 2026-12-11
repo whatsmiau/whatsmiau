@@ -32,3 +32,20 @@ func TestS3EnvironmentDefaultsAndOverrides(t *testing.T) {
 		t.Fatal("invalid signed URL duration was ignored")
 	}
 }
+
+func TestMessageRerequestFromPhoneDefaultsOnAndCanBeDisabled(t *testing.T) {
+	var cfg E
+	if err := caarlosenv.ParseWithOptions(&cfg, caarlosenv.Options{Environment: map[string]string{}}); err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.MessageRerequestFromPhone {
+		t.Fatal("MESSAGE_REREQUEST_FROM_PHONE must default to true")
+	}
+	cfg = E{}
+	if err := caarlosenv.ParseWithOptions(&cfg, caarlosenv.Options{Environment: map[string]string{"MESSAGE_REREQUEST_FROM_PHONE": "false"}}); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.MessageRerequestFromPhone {
+		t.Fatal("MESSAGE_REREQUEST_FROM_PHONE=false was ignored")
+	}
+}

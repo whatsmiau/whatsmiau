@@ -20,6 +20,7 @@ import (
 	_ "image/png"
 
 	"go.mau.fi/whatsmeow"
+	"go.mau.fi/whatsmeow/types"
 	"go.uber.org/zap"
 	"golang.org/x/image/draw"
 	"golang.org/x/net/html"
@@ -37,6 +38,14 @@ type linkPreviewInfo struct {
 	hqMediaKeyTs int64
 	hqWidth      int
 	hqHeight     int
+	hqHandle     string // channel upload handle; empty for other chats
+}
+
+// linkPreviewUpload says where the card image is uploaded so clients render
+// the big card. A nil upload keeps the small card (inline thumbnail only).
+type linkPreviewUpload struct {
+	client mediaUploader
+	to     types.JID
 }
 
 const linkPreviewTimeout = 8 * time.Second
@@ -137,7 +146,7 @@ func (s *Whatsmiau) previewHTTPClient() *http.Client {
 	return linkPreviewDefaultClient
 }
 
-func (s *Whatsmiau) fetchLinkPreview(ctx context.Context, text string, client *whatsmeow.Client) (*linkPreviewInfo, error) {
+func (s *Whatsmiau) fetchLinkPreview(ctx context.Context, text string, upload *linkPreviewUpload) (*linkPreviewInfo, error) {
 	fetchURL, matched := extractURL(text)
 	if fetchURL == "" {
 		return nil, fmt.Errorf("no URL found in text")
@@ -201,8 +210,8 @@ func (s *Whatsmiau) fetchLinkPreview(ctx context.Context, text string, client *w
 		}
 		info.thumbnail = thumb
 
-		if client != nil && len(original) > 0 {
-			if err := s.uploadLinkPreviewHQ(pageCtx, client, info, original, width, height); err != nil {
+		if upload != nil && len(original) > 0 {
+			if err := s.uploadLinkPreviewHQ(pageCtx, upload, info, original, width, height); err != nil {
 				zap.L().Warn("link preview HQ upload failed, falling back to small card", zap.Error(err))
 			}
 		}
@@ -211,22 +220,40 @@ func (s *Whatsmiau) fetchLinkPreview(ctx context.Context, text string, client *w
 	return info, nil
 }
 
-func (s *Whatsmiau) uploadLinkPreviewHQ(ctx context.Context, client *whatsmeow.Client, info *linkPreviewInfo, original []byte, width, height int) error {
+// uploadLinkPreviewHQ uploads the original card image and records where clients
+// find it. Channel media is not encrypted: the image goes through the channel
+// upload, which returns no media key, and its handle has to ride on the send
+// request (see linkPreviewSendExtra), as it does for channel images.
+func (s *Whatsmiau) uploadLinkPreviewHQ(ctx context.Context, upload *linkPreviewUpload, info *linkPreviewInfo, original []byte, width, height int) error {
 	if len(original) == 0 {
 		return nil
 	}
-	uploaded, err := client.Upload(ctx, original, whatsmeow.MediaLinkThumbnail)
+	uploaded, err := uploadMedia(ctx, upload.client, upload.to, original, whatsmeow.MediaLinkThumbnail)
 	if err != nil {
 		return err
 	}
 	info.hqDirectPath = uploaded.DirectPath
-	info.hqMediaKey = uploaded.MediaKey
 	info.hqSHA256 = uploaded.FileSHA256
-	info.hqEncSHA256 = uploaded.FileEncSHA256
-	info.hqMediaKeyTs = time.Now().Unix()
 	info.hqWidth = width
 	info.hqHeight = height
+	if isNewsletter(upload.to) {
+		info.hqHandle = uploaded.Handle
+		return nil
+	}
+	info.hqMediaKey = uploaded.MediaKey
+	info.hqEncSHA256 = uploaded.FileEncSHA256
+	info.hqMediaKeyTs = time.Now().Unix()
 	return nil
+}
+
+// linkPreviewSendExtra returns the SendMessage options for a card whose image
+// was uploaded to a channel: the upload handle, sent as media_id. Other chats,
+// and cards without an uploaded image, need nothing.
+func linkPreviewSendExtra(info *linkPreviewInfo) []whatsmeow.SendRequestExtra {
+	if info == nil || info.hqHandle == "" {
+		return nil
+	}
+	return []whatsmeow.SendRequestExtra{{MediaHandle: info.hqHandle}}
 }
 
 func parseLinkPreviewHTML(body []byte) (title, description, imageURL string) {
@@ -381,7 +408,7 @@ func (d *SendText) largeLinkPreview() bool {
 // send them directly. An empty title with an image gives an image-only card.
 // When the image cannot be loaded the card keeps its text; with no text left,
 // the error makes the message go out as plain text.
-func (s *Whatsmiau) buildCustomLinkPreview(ctx context.Context, data *SendText, client *whatsmeow.Client) (*linkPreviewInfo, error) {
+func (s *Whatsmiau) buildCustomLinkPreview(ctx context.Context, data *SendText, upload *linkPreviewUpload) (*linkPreviewInfo, error) {
 	_, matched := extractURL(data.Text)
 	if matched == "" {
 		return nil, fmt.Errorf("no URL found in text")
@@ -417,8 +444,8 @@ func (s *Whatsmiau) buildCustomLinkPreview(ctx context.Context, data *SendText, 
 		return info, nil
 	}
 
-	if client != nil {
-		if err := s.uploadLinkPreviewHQ(imageCtx, client, info, raw, width, height); err != nil {
+	if upload != nil {
+		if err := s.uploadLinkPreviewHQ(imageCtx, upload, info, raw, width, height); err != nil {
 			zap.L().Warn("link preview HQ upload failed, falling back to small card", zap.Error(err))
 		}
 	}

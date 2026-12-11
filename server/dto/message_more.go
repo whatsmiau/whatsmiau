@@ -7,7 +7,7 @@ package dto
 // --- sendPtv (round video note) ---
 
 type SendPtvRequest struct {
-	InstanceID       string                `param:"instance" swaggerignore:"true"`
+	InstanceID       string                `json:"-" xml:"-" param:"instance" swaggerignore:"true"`
 	Number           string                `json:"number,omitempty" validate:"required"`
 	Video            string                `json:"video,omitempty" validate:"required"`
 	Delay            int                   `json:"delay,omitempty" validate:"omitempty,min=0,max=300000"`
@@ -27,7 +27,7 @@ type SendPtvResponse struct {
 // --- sendSticker ---
 
 type SendStickerRequest struct {
-	InstanceID        string                `param:"instance" swaggerignore:"true"`
+	InstanceID        string                `json:"-" xml:"-" param:"instance" swaggerignore:"true"`
 	Number            string                `json:"number,omitempty" validate:"required"`
 	Sticker           string                `json:"sticker,omitempty" validate:"required"`
 	Delay             int                   `json:"delay,omitempty" validate:"omitempty,min=0,max=300000"`
@@ -48,7 +48,7 @@ type SendStickerResponse struct {
 // --- sendLocation ---
 
 type SendLocationRequest struct {
-	InstanceID       string                `param:"instance" swaggerignore:"true"`
+	InstanceID       string                `json:"-" xml:"-" param:"instance" swaggerignore:"true"`
 	Number           string                `json:"number,omitempty" validate:"required"`
 	Latitude         float64               `json:"latitude,omitempty" validate:"required"`
 	Longitude        float64               `json:"longitude,omitempty" validate:"required"`
@@ -80,7 +80,7 @@ type SendContactItem struct {
 }
 
 type SendContactRequest struct {
-	InstanceID       string                `param:"instance" swaggerignore:"true"`
+	InstanceID       string                `json:"-" xml:"-" param:"instance" swaggerignore:"true"`
 	Number           string                `json:"number,omitempty" validate:"required"`
 	Contact          []SendContactItem     `json:"contact,omitempty" validate:"required,min=1,dive"`
 	Delay            int                   `json:"delay,omitempty" validate:"omitempty,min=0,max=300000"`
@@ -100,7 +100,7 @@ type SendContactResponse struct {
 // --- sendPoll ---
 
 type SendPollRequest struct {
-	InstanceID      string   `param:"instance" swaggerignore:"true"`
+	InstanceID      string   `json:"-" xml:"-" param:"instance" swaggerignore:"true"`
 	Number          string   `json:"number,omitempty" validate:"required"`
 	Name            string   `json:"name,omitempty" validate:"required"`
 	SelectableCount int      `json:"selectableCount,omitempty" validate:"min=0,max=10"`
@@ -125,7 +125,7 @@ type SendPollResponse struct {
 // --- sendStatus ---
 
 type SendStatusRequest struct {
-	InstanceID      string   `param:"instance" swaggerignore:"true"`
+	InstanceID      string   `json:"-" xml:"-" param:"instance" swaggerignore:"true"`
 	Type            string   `json:"type,omitempty" validate:"required,oneof=text image audio video"`
 	Content         string   `json:"content,omitempty" validate:"required"`
 	Caption         string   `json:"caption,omitempty"`
@@ -138,7 +138,7 @@ type SendStatusRequest struct {
 // --- statusPrivacy ---
 
 type StatusPrivacyRequest struct {
-	InstanceID string `param:"instance" validate:"required" swaggerignore:"true"`
+	InstanceID string `json:"-" xml:"-" param:"instance" validate:"required" swaggerignore:"true"`
 }
 
 // StatusPrivacyResponse says who a status sent now would reach. Only counts are returned.
@@ -164,7 +164,7 @@ type SendStatusResponse struct {
 // --- sendGroupStatus ---
 
 type SendGroupStatusRequest struct {
-	InstanceID string `param:"instance" swaggerignore:"true"`
+	InstanceID string `json:"-" xml:"-" param:"instance" swaggerignore:"true"`
 	// Group that receives the status, e.g. 120363000000000000@g.us. The instance's number must be a member.
 	GroupJid string `json:"groupJid,omitempty" validate:"required" example:"120363000000000000@g.us"`
 	Type     string `json:"type,omitempty" validate:"required,oneof=text image audio video" enums:"text,image,audio,video"`

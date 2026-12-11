@@ -46,6 +46,8 @@ func mapGroupError(err error) (int, string) {
 		return http.StatusForbidden, "WhatsApp rejected the group permissions"
 	case errors.Is(err, whatsmiau.ErrGroupAddModeRequiresCommunity):
 		return http.StatusBadRequest, "group add mode requires a community parent"
+	case errors.Is(err, whatsmiau.ErrInvalidMemberShareHistoryMode):
+		return http.StatusBadRequest, "invalid memberShareHistoryMode"
 	case errors.Is(err, whatsmeow.ErrIQRateOverLimit):
 		return http.StatusTooManyRequests, "rate limit exceeded, try again later"
 	default:
@@ -81,11 +83,12 @@ func (s *Group) CreateGroup(ctx echo.Context) error {
 	}
 
 	resp, err := s.whatsmiau.CreateGroup(ctx.Request().Context(), &whatsmiau.CreateGroupRequest{
-		InstanceID:          request.InstanceID,
-		Subject:             request.Subject,
-		Description:         request.Description,
-		Participants:        request.Participants,
-		PromoteParticipants: request.PromoteParticipants,
+		InstanceID:             request.InstanceID,
+		Subject:                request.Subject,
+		Description:            request.Description,
+		Participants:           request.Participants,
+		PromoteParticipants:    request.PromoteParticipants,
+		MemberShareHistoryMode: request.MemberShareHistoryMode,
 	})
 	if err != nil {
 		zap.L().Error("Whatsmiau.CreateGroup failed", zap.Error(err))

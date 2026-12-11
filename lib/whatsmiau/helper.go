@@ -648,6 +648,7 @@ func (s *Whatsmiau) buildMessageDataFromHistory(msg *waWeb.WebMessageInfo, convN
 		ContextInfo:      contextInfo,
 		Referral:         compactAdReferral(messageContext.ExternalAdReply),
 		CtwaClid:         ci.GetExternalAdReply().GetCtwaClid(),
+		IsSpoiler:        event.IsSpoiler,
 	}
 }
 

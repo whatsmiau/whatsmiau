@@ -33,6 +33,8 @@ type emitter struct {
 	url     string
 	headers map[string]string
 	data    any
+	// done, when set, is called exactly once with whether the webhook accepted the payload (2xx).
+	done func(delivered bool)
 }
 
 func (s *Whatsmiau) getInstance(id string) *models.Instance {
@@ -103,6 +105,11 @@ func (s *Whatsmiau) startEmitter() {
 }
 
 func (s *Whatsmiau) processEmit(event emitter) {
+	delivered := false
+	if event.done != nil {
+		defer func() { event.done(delivered) }()
+	}
+
 	data, thumbnailsOmitted, err := marshalWebhookPayload(event.data)
 	if err != nil {
 		zap.L().Error("failed to marshal event", zap.Error(err))
@@ -126,12 +133,13 @@ func (s *Whatsmiau) processEmit(event emitter) {
 
 		success, shouldRetry := s.doEmit(data, event.url, event.headers)
 		if success || !shouldRetry {
+			delivered = success
 			return
 		}
 
 		if attempt < maxRetries {
 			zap.L().Warn("webhook delivery failed, retrying",
-				zap.String("url", event.url),
+				zap.String("url", webhookLogDestination(event.url)),
 				zap.Int("attempt", attempt+1),
 				zap.Int("maxRetries", maxRetries),
 			)
@@ -139,7 +147,7 @@ func (s *Whatsmiau) processEmit(event emitter) {
 	}
 
 	zap.L().Error("webhook delivery permanently failed after retries",
-		zap.String("url", event.url),
+		zap.String("url", webhookLogDestination(event.url)),
 	)
 }
 
@@ -147,7 +155,7 @@ func (s *Whatsmiau) processEmit(event emitter) {
 // Returns (success, shouldRetry).
 func (s *Whatsmiau) doEmit(data []byte, url string, headers map[string]string) (bool, bool) {
 	if len(headers) > 0 && !isHTTPSWebhookURL(url) {
-		zap.L().Error("refusing to deliver webhook headers over a non-https url", zap.String("url", url))
+		zap.L().Error("refusing to deliver webhook headers over a non-https url", zap.String("url", webhookLogDestination(url)))
 		return false, false // terminal, don't retry
 	}
 
@@ -156,7 +164,10 @@ func (s *Whatsmiau) doEmit(data []byte, url string, headers map[string]string) (
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(data))
 	if err != nil {
-		zap.L().Error("failed to create request", zap.Error(err))
+		zap.L().Error("failed to create request",
+			zap.String("error_kind", "invalid_url"),
+			zap.String("url", webhookLogDestination(url)),
+		)
 		return false, false
 	}
 
@@ -170,10 +181,16 @@ func (s *Whatsmiau) doEmit(data []byte, url string, headers map[string]string) (
 	resp, err := s.webhookClient.Do(req)
 	if err != nil {
 		if errors.Is(err, errWebhookRedirect) || errors.Is(err, errTooManyWebhookRedirects) {
-			zap.L().Error("refused webhook redirect for credentialed delivery", zap.Error(err), zap.String("url", url))
+			zap.L().Error("refused webhook redirect for credentialed delivery",
+				zap.String("error_kind", webhookErrorKind(err)),
+				zap.String("url", webhookLogDestination(url)),
+			)
 			return false, false // deterministic refusal, don't retry
 		}
-		zap.L().Error("failed to send webhook", zap.Error(err), zap.String("url", url))
+		zap.L().Error("failed to send webhook",
+			zap.String("error_kind", webhookErrorKind(err)),
+			zap.String("url", webhookLogDestination(url)),
+		)
 		return false, true // network error, retry
 	}
 	defer func() {
@@ -186,30 +203,35 @@ func (s *Whatsmiau) doEmit(data []byte, url string, headers map[string]string) (
 	}
 
 	if resp.StatusCode >= 500 {
-		res, _ := io.ReadAll(resp.Body)
 		zap.L().Error("webhook returned server error",
 			zap.Int("status", resp.StatusCode),
-			zap.String("response", string(res)),
-			zap.String("url", url),
+			zap.String("url", webhookLogDestination(url)),
 		)
 		return false, true // server error, retry
 	}
 
 	// 4xx: client error, don't retry
-	res, _ := io.ReadAll(resp.Body)
 	zap.L().Error("webhook returned client error",
 		zap.Int("status", resp.StatusCode),
-		zap.String("response", string(res)),
-		zap.String("url", url),
+		zap.String("url", webhookLogDestination(url)),
 	)
 	return false, false
 }
 
 func (s *Whatsmiau) emit(body any, webhook models.InstanceWebhook) {
+	s.emitTracked(body, webhook, nil)
+}
+
+// emitTracked queues body for the webhook and, when done is set, reports whether it was delivered.
+// Without a webhook URL nothing is sent, which is reported at once as not delivered.
+func (s *Whatsmiau) emitTracked(body any, webhook models.InstanceWebhook, done func(delivered bool)) {
 	if webhook.Url == "" {
+		if done != nil {
+			done(false)
+		}
 		return
 	}
-	s.emitter <- emitter{url: webhook.Url, headers: webhook.Headers, data: body}
+	s.emitter <- emitter{url: webhook.Url, headers: webhook.Headers, data: body, done: done}
 }
 
 func (s *Whatsmiau) Handle(id string) whatsmeow.EventHandler {
@@ -284,6 +306,8 @@ func (s *Whatsmiau) handleClient(id string, source *whatsmeow.Client) whatsmeow.
 			switch e := evt.(type) {
 			case *events.Message:
 				s.handleMessageEvent(id, instance, e, eventMap)
+			case *events.UndecryptableMessage:
+				s.handleUndecryptableMessageEvent(id, instance, e, eventMap)
 			case *events.Receipt:
 				s.handleReceiptEvent(id, instance, e, eventMap)
 			case *events.BusinessName:
@@ -361,7 +385,25 @@ func (s *Whatsmiau) handleLoggedOut(id string) {
 
 	s.deleteClient(id)
 }
+
+func restorePhoneRecoveredEdit(e *events.Message) *events.Message {
+	if e == nil || e.SourceWebMsg == nil || e.Message.GetProtocolMessage() != nil {
+		return e
+	}
+	raw := events.UnwrapMessage(e.RawMessage)
+	if raw.GetProtocolMessage().GetType() != waE2E.ProtocolMessage_MESSAGE_EDIT {
+		return e
+	}
+	restored := *e
+	restored.Message = raw
+	if editID := e.SourceWebMsg.GetKey().GetID(); editID != "" {
+		restored.Info.ID = types.MessageID(editID)
+	}
+	return &restored
+}
+
 func (s *Whatsmiau) handleMessageEvent(id string, instance *models.Instance, e *events.Message, eventMap map[webhookConfigEvent]bool) {
+	e = restorePhoneRecoveredEdit(e)
 	statusFrame := isNonNewsletterStatusFrame(e)
 	if statusFrame && !isStatusReaction(e) {
 		return
@@ -404,6 +446,15 @@ func (s *Whatsmiau) handleMessageEvent(id string, instance *models.Instance, e *
 		return
 	}
 
+	// Recovered upserts are deduplicated after every filter above, and a copy counts as handled only once
+	// the webhook accepted it (see recoveredDedupe). Recovered edits are deduplicated the same way in
+	// handleMessageEditEvent, once their content is resolved; deletes are not deduplicated.
+	dedupeKey, dedupe := s.recoveredDedupeKey(id, e)
+	if dedupe && s.recoveredSeen.wasDelivered(dedupeKey) {
+		zap.L().Debug("dropping duplicate recovered message", zap.String("instance", id), zap.String("message_id", string(e.Info.ID)))
+		return
+	}
+
 	messageData := s.convertEventMessage(id, instance, e)
 	if messageData == nil {
 		zap.L().Error("failed to convert event", zap.String("id", id), zap.String("type", fmt.Sprintf("%T", e)), zap.Any("raw", e))
@@ -411,6 +462,7 @@ func (s *Whatsmiau) handleMessageEvent(id string, instance *models.Instance, e *
 	}
 
 	messageData.InstanceId = instance.ID
+	messageData.Recovered = isRecoveredMessage(e)
 
 	dateTime := time.Unix(int64(messageData.MessageTimestamp), 0)
 	wookMessage := &WookEvent[WookMessageData]{
@@ -426,6 +478,14 @@ func (s *Whatsmiau) handleMessageEvent(id string, instance *models.Instance, e *
 		}
 	}
 
+	// A copy missing the media it should carry is sent but not offered, so the next copy may bring it.
+	if dedupe && !s.missingRequestedMedia(instance, e.Message, messageData.Message) {
+		webhook := instance.Webhook
+		s.recoveredSeen.offer(dedupeKey, func(done func(delivered bool)) {
+			s.emitTracked(wookMessage, webhook, done)
+		})
+		return
+	}
 	s.emit(wookMessage, instance.Webhook)
 }
 
@@ -570,6 +630,14 @@ func (s *Whatsmiau) handleMessageEditEvent(id string, instance *models.Instance,
 		zap.String("original_id", originalKey.Id),
 		zap.String("message_type", messageType),
 	)
+	// A recovered edit can arrive twice: from the linked phone and from the sender's resend. Both carry the
+	// edit's own ID, so it is sent once; a copy that fails to resolve above is never offered.
+	if key, ok := s.recoveredDedupeKey(id, e); ok {
+		s.recoveredSeen.offer("edit|"+key, func(done func(delivered bool)) {
+			s.emitTracked(wookEvent, instance.Webhook, done)
+		})
+		return
+	}
 	s.emit(wookEvent, instance.Webhook)
 }
 
@@ -1573,6 +1641,7 @@ func (s *Whatsmiau) convertEventMessage(id string, instance *models.Instance, ev
 		InstanceId:       id,
 		Source:           "whatsapp",
 		PollUpdates:      pollUpdates,
+		IsSpoiler:        e.IsSpoiler,
 	}
 }
 

@@ -3,7 +3,7 @@ package dto
 import "github.com/verbeux-ai/whatsmiau/models"
 
 type SetWebhookRequest struct {
-	InstanceID string                `param:"instance" json:"-" validate:"required" swaggerignore:"true"`
+	InstanceID string                `json:"-" xml:"-" param:"instance" validate:"required" swaggerignore:"true"`
 	Webhook    SetWebhookRequestData `json:"webhook" validate:"required"`
 }
 
@@ -20,7 +20,7 @@ type SetWebhookResponse struct {
 }
 
 type FindWebhookRequest struct {
-	InstanceID string `param:"instance" validate:"required"`
+	InstanceID string `json:"-" xml:"-" param:"instance" validate:"required"`
 }
 
 type FindWebhookResponse struct {

@@ -13,7 +13,15 @@ permissions:
   contents: read
 
 jobs:
+  # Pull requests already run test.yml on their own and never push an image.
+  test:
+    if: github.event_name != 'pull_request'
+    uses: ./.github/workflows/test.yml
+
   docker:
+    needs: test
+    # Push events (develop, v* tags, manual runs) need the tests to pass; pull requests skip them.
+    if: ${{ !cancelled() && (needs.test.result == 'success' || (github.event_name == 'pull_request' && needs.test.result == 'skipped')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
 

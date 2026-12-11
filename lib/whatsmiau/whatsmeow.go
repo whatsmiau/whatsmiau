@@ -50,6 +50,11 @@ type Whatsmiau struct {
 	handlerSemaphore   chan struct{}
 	pendingSyncs       *xsync.Map[string, *pendingSyncWaiter]
 	syncLocks          *xsync.Map[string, *sync.Mutex]
+
+	// undecryptableSeen keeps messages.undecryptable to one webhook per message (the zero value works).
+	undecryptableSeen undecryptableDedupe
+	// recoveredSeen keeps a recovered message to one messages.upsert (see recoveredDedupe).
+	recoveredSeen recoveredDedupe
 }
 
 var instance *Whatsmiau
@@ -64,6 +69,8 @@ func newWhatsmeowClient(device *store.Device, logger waLog.Logger) *whatsmeow.Cl
 	// A temporary dial failure must not strand an already-paired session.
 	// Fresh QR/pairing attempts retain their existing timeout and cleanup flow.
 	client.InitialAutoReconnect = device.ID != nil && !device.Deleted
+	// Ask the phone for messages that arrive unavailable or fail to decrypt.
+	client.AutomaticMessageRerequestFromPhone = env.Env.MessageRerequestFromPhone
 	return client
 }
 

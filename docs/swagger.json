@@ -294,6 +294,14 @@
         },
         "dto.CreateCommunitySubGroupRequest": {
             "properties": {
+                "memberShareHistoryMode": {
+                    "description": "Who can share recent message history with new members: all_member_share (default) or admin_share.",
+                    "enum": [
+                        "all_member_share",
+                        "admin_share"
+                    ],
+                    "type": "string"
+                },
                 "parentJid": {
                     "type": "string"
                 },
@@ -319,6 +327,14 @@
         "dto.CreateGroupRequest": {
             "properties": {
                 "description": {
+                    "type": "string"
+                },
+                "memberShareHistoryMode": {
+                    "description": "Who can share recent message history with new members: all_member_share (default) or admin_share.",
+                    "enum": [
+                        "all_member_share",
+                        "admin_share"
+                    ],
                     "type": "string"
                 },
                 "participants": {

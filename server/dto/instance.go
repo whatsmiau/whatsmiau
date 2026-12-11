@@ -41,7 +41,7 @@ type MigrationResult struct {
 }
 
 type UpdateInstanceRequest struct {
-	ID           string  `json:"id,omitempty" param:"id" validate:"required" swaggerignore:"true"`
+	ID           string  `json:"-" xml:"-" param:"id" validate:"required" swaggerignore:"true"`
 	GroupsIgnore *bool   `json:"groupsIgnore,omitempty"`
 	SaveMedia    *bool   `json:"saveMedia,omitempty"`
 	ReadMessages *bool   `json:"readMessages,omitempty"`
@@ -74,7 +74,7 @@ type ListInstancesResponse struct {
 }
 
 type ConnectInstanceRequest struct {
-	ID     string `param:"id" validate:"required" swaggerignore:"true"`
+	ID     string `json:"-" xml:"-" param:"id" validate:"required" swaggerignore:"true"`
 	Number string `json:"number" query:"number"`
 }
 
@@ -88,7 +88,7 @@ type ConnectInstanceResponse struct {
 }
 
 type StatusInstanceRequest struct {
-	ID string `param:"id" validate:"required" swaggerignore:"true"`
+	ID string `json:"-" xml:"-" param:"id" validate:"required" swaggerignore:"true"`
 }
 
 type StatusInstanceResponse struct {
@@ -120,7 +120,7 @@ type BatchConnectionStatesResponse struct {
 }
 
 type DeleteInstanceRequest struct {
-	ID string `param:"id" validate:"required" swaggerignore:"true"`
+	ID string `json:"-" xml:"-" param:"id" validate:"required" swaggerignore:"true"`
 }
 
 type DeleteInstanceResponse struct {
@@ -128,7 +128,7 @@ type DeleteInstanceResponse struct {
 }
 
 type LogoutInstanceRequest struct {
-	ID string `param:"id" validate:"required" swaggerignore:"true"`
+	ID string `json:"-" xml:"-" param:"id" validate:"required" swaggerignore:"true"`
 }
 
 type LogoutInstanceResponse struct {
@@ -136,7 +136,7 @@ type LogoutInstanceResponse struct {
 }
 
 type RestartInstanceRequest struct {
-	ID string `param:"id" validate:"required" swaggerignore:"true"`
+	ID string `json:"-" xml:"-" param:"id" validate:"required" swaggerignore:"true"`
 }
 
 type RestartInstanceResponse struct {

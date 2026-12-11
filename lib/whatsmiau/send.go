@@ -78,33 +78,12 @@ func (s *Whatsmiau) SendText(ctx context.Context, data *SendText) (*SendTextResp
 		return nil, err
 	}
 
-	if data.LinkPreview {
-		// Without the HQ upload, clients render the small card. Channels get
-		// only the inline thumbnail: a channel message carries a single media
-		// handle, and the HQ thumbnail is an extra encrypted upload.
-		uploadClient := client
-		if !data.largeLinkPreview() || isNewsletter(resolved) {
-			uploadClient = nil
-		}
-
-		var preview *linkPreviewInfo
-		var previewErr error
-		if data.hasCustomLinkPreview() {
-			preview, previewErr = s.buildCustomLinkPreview(ctx, data, uploadClient)
-		} else {
-			preview, previewErr = s.fetchLinkPreview(ctx, data.Text, uploadClient)
-		}
-		if previewErr != nil {
-			zap.L().Warn("link preview fetch failed, sending plain text", zap.Error(previewErr))
-		} else {
-			data.linkPreviewInfo = preview
-		}
-	}
+	s.attachLinkPreview(ctx, data, client, resolved)
 
 	// mentionsEveryOne uses the classic E2E path with ContextInfo.NonJIDMentions=1
 	// (same approach mautrix-whatsapp uses for @room). The message body must
 	// contain the literal "@all" for the client to render the highlight.
-	res, err := client.SendMessage(ctx, *data.RemoteJID, buildSendTextMessage(data, mentioned, everyone))
+	res, err := sendChatMessage(ctx, client, *data.RemoteJID, buildSendTextMessage(data, mentioned, everyone), linkPreviewSendExtra(data.linkPreviewInfo)...)
 	if err != nil {
 		return nil, err
 	}
@@ -114,6 +93,36 @@ func (s *Whatsmiau) SendText(ctx context.Context, data *SendText) (*SendTextResp
 		CreatedAt: res.Timestamp,
 		ServerID:  res.ServerID,
 	}, nil
+}
+
+// attachLinkPreview builds the card for this call. The card of a previous call
+// is dropped first, so a reused SendText never carries an earlier URL or
+// channel upload handle into a send whose preview could not be built.
+func (s *Whatsmiau) attachLinkPreview(ctx context.Context, data *SendText, uploader mediaUploader, to types.JID) {
+	data.linkPreviewInfo = nil
+	if !data.LinkPreview {
+		return
+	}
+
+	// Without the HQ upload, clients render the small card. Channels take
+	// the same card image through the unencrypted channel upload.
+	var upload *linkPreviewUpload
+	if data.largeLinkPreview() {
+		upload = &linkPreviewUpload{client: uploader, to: to}
+	}
+
+	var preview *linkPreviewInfo
+	var previewErr error
+	if data.hasCustomLinkPreview() {
+		preview, previewErr = s.buildCustomLinkPreview(ctx, data, upload)
+	} else {
+		preview, previewErr = s.fetchLinkPreview(ctx, data.Text, upload)
+	}
+	if previewErr != nil {
+		zap.L().Warn("link preview fetch failed, sending plain text", zap.Error(previewErr))
+		return
+	}
+	data.linkPreviewInfo = preview
 }
 
 func buildContextInfo(q *Quote, mentionedJID []string, everyone bool) *waE2E.ContextInfo {
@@ -168,9 +177,12 @@ func buildSendTextMessage(data *SendText, mentionedJID []string, everyone bool) 
 		if data.linkPreviewInfo.hqDirectPath != "" {
 			ext.ThumbnailDirectPath = proto.String(data.linkPreviewInfo.hqDirectPath)
 			ext.ThumbnailSHA256 = data.linkPreviewInfo.hqSHA256
-			ext.ThumbnailEncSHA256 = data.linkPreviewInfo.hqEncSHA256
-			ext.MediaKey = data.linkPreviewInfo.hqMediaKey
-			ext.MediaKeyTimestamp = proto.Int64(data.linkPreviewInfo.hqMediaKeyTs)
+			// Channel uploads are not encrypted, so they have no media key.
+			if len(data.linkPreviewInfo.hqMediaKey) > 0 {
+				ext.ThumbnailEncSHA256 = data.linkPreviewInfo.hqEncSHA256
+				ext.MediaKey = data.linkPreviewInfo.hqMediaKey
+				ext.MediaKeyTimestamp = proto.Int64(data.linkPreviewInfo.hqMediaKeyTs)
+			}
 			ext.ThumbnailWidth = proto.Uint32(uint32(data.linkPreviewInfo.hqWidth))
 			ext.ThumbnailHeight = proto.Uint32(uint32(data.linkPreviewInfo.hqHeight))
 		}
@@ -348,7 +360,7 @@ func (s *Whatsmiau) SendAudio(ctx context.Context, data *SendAudioRequest) (*Sen
 	}
 	audio.ContextInfo = mediaContextInfo(resolved, buildContextInfo(data.Quote, mentioned, everyone))
 
-	res, err := client.SendMessage(ctx, *data.RemoteJID, &waE2E.Message{
+	res, err := sendChatMessage(ctx, client, *data.RemoteJID, &waE2E.Message{
 		AudioMessage: &audio,
 	}, mediaSendExtra(resolved, uploaded)...)
 	if err != nil {
@@ -426,7 +438,7 @@ func (s *Whatsmiau) SendDocument(ctx context.Context, data *SendDocumentRequest)
 	}
 	doc.ContextInfo = mediaContextInfo(resolved, buildContextInfo(data.Quote, mentioned, everyone))
 
-	res, err := client.SendMessage(ctx, *data.RemoteJID, &waE2E.Message{
+	res, err := sendChatMessage(ctx, client, *data.RemoteJID, &waE2E.Message{
 		DocumentMessage: &doc,
 	}, mediaSendExtra(resolved, uploaded)...)
 	if err != nil {
@@ -502,7 +514,7 @@ func (s *Whatsmiau) SendImage(ctx context.Context, data *SendImageRequest) (*Sen
 	}
 	doc.ContextInfo = mediaContextInfo(resolved, buildContextInfo(data.Quote, mentioned, everyone))
 
-	res, err := client.SendMessage(ctx, *data.RemoteJID, &waE2E.Message{
+	res, err := sendChatMessage(ctx, client, *data.RemoteJID, &waE2E.Message{
 		ImageMessage: &doc,
 	}, mediaSendExtra(resolved, uploaded)...)
 	if err != nil {
@@ -691,7 +703,7 @@ func (s *Whatsmiau) SendList(ctx context.Context, data *SendListRequest) (*SendL
 		}},
 	}}
 
-	res, err := client.SendMessage(ctx, *data.RemoteJID, message, whatsmeow.SendRequestExtra{
+	res, err := sendChatMessage(ctx, client, *data.RemoteJID, message, whatsmeow.SendRequestExtra{
 		AdditionalNodes: &extraNodes,
 	})
 	if err != nil {
@@ -822,7 +834,7 @@ func (s *Whatsmiau) SendButtons(ctx context.Context, data *SendButtonsRequestDat
 		}},
 	}}
 
-	res, err := client.SendMessage(ctx, *data.RemoteJID, message, whatsmeow.SendRequestExtra{
+	res, err := sendChatMessage(ctx, client, *data.RemoteJID, message, whatsmeow.SendRequestExtra{
 		AdditionalNodes: &extraNodes,
 	})
 	if err != nil {
@@ -901,7 +913,7 @@ func (s *Whatsmiau) SendURLButtons(ctx context.Context, data *SendURLButtonsRequ
 		}},
 	}}
 
-	res, err := client.SendMessage(ctx, *data.RemoteJID, message, whatsmeow.SendRequestExtra{
+	res, err := sendChatMessage(ctx, client, *data.RemoteJID, message, whatsmeow.SendRequestExtra{
 		AdditionalNodes: &extraNodes,
 	})
 	if err != nil {
@@ -1031,7 +1043,7 @@ func (s *Whatsmiau) SendPixPayment(ctx context.Context, data *SendPixPaymentRequ
 		},
 	}}
 
-	res, err := client.SendMessage(ctx, *data.RemoteJID, message, whatsmeow.SendRequestExtra{
+	res, err := sendChatMessage(ctx, client, *data.RemoteJID, message, whatsmeow.SendRequestExtra{
 		AdditionalNodes: &extraNodes,
 	})
 	if err != nil {

@@ -1,7 +1,7 @@
 package dto
 
 type ReadMessagesRequest struct {
-	InstanceID   string                    `param:"instance" validate:"required" swaggerignore:"true"`
+	InstanceID   string                    `json:"-" xml:"-" param:"instance" validate:"required" swaggerignore:"true"`
 	ReadMessages []ReadMessagesRequestItem `json:"readMessages" validate:"required,min=1"`
 }
 type ReadMessagesRequestItem struct {
@@ -29,7 +29,7 @@ const (
 )
 
 type SendChatPresenceRequest struct {
-	InstanceID string                      `param:"instance" validate:"required" swaggerignore:"true"`
+	InstanceID string                      `json:"-" xml:"-" param:"instance" validate:"required" swaggerignore:"true"`
 	Number     string                      `json:"number"`
 	Delay      int                         `json:"delay,omitempty" validate:"omitempty,min=0,max=300000"`
 	Presence   SendPresenceRequestPresence `json:"presence"`
@@ -45,7 +45,7 @@ type NumberExistsRequest struct {
 }
 
 type DeleteMessageForEveryoneRequest struct {
-	InstanceID  string `param:"instance" validate:"required" swaggerignore:"true"`
+	InstanceID  string `json:"-" xml:"-" param:"instance" validate:"required" swaggerignore:"true"`
 	ID          string `json:"id" validate:"required"`
 	RemoteJid   string `json:"remoteJid" validate:"required"`
 	Participant string `json:"participant,omitempty" validate:"omitempty"`
@@ -59,10 +59,10 @@ type DeleteMessageForEveryoneRequest struct {
 // payload: the destination number, the new text and the key of the message
 // being edited.
 type UpdateMessageRequest struct {
-	InstanceID string            `param:"instance" validate:"required" swaggerignore:"true"`
-	Number     string            `json:"number" validate:"required"`
-	Text       string            `json:"text" validate:"required"`
-	Key        UpdateMessageKey  `json:"key" validate:"required"`
+	InstanceID string           `json:"-" xml:"-" param:"instance" validate:"required" swaggerignore:"true"`
+	Number     string           `json:"number" validate:"required"`
+	Text       string           `json:"text" validate:"required"`
+	Key        UpdateMessageKey `json:"key" validate:"required"`
 }
 
 type UpdateMessageKey struct {
@@ -84,7 +84,7 @@ type UpdateMessageResponse struct {
 // FetchProfilePictureRequest mirrors Evolution API's POST /chat/fetchProfilePictureUrl
 // payload: the number or JID (user or group) whose profile picture URL is requested.
 type FetchProfilePictureRequest struct {
-	InstanceID string `param:"instance" validate:"required" swaggerignore:"true"`
+	InstanceID string `json:"-" xml:"-" param:"instance" validate:"required" swaggerignore:"true"`
 	Number     string `json:"number" validate:"required"`
 }
 
@@ -94,7 +94,7 @@ type FetchProfilePictureResponse struct {
 }
 
 type SyncChatMessagesRequest struct {
-	InstanceID string `param:"instance" validate:"required" swaggerignore:"true"`
+	InstanceID string `json:"-" xml:"-" param:"instance" validate:"required" swaggerignore:"true"`
 	Number     string `json:"number" validate:"required"`
 	ID         string `json:"id" validate:"required"`
 	Count      int    `json:"count" validate:"omitempty,min=1,max=100"`
