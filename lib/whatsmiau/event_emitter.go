@@ -385,7 +385,25 @@ func (s *Whatsmiau) handleLoggedOut(id string) {
 
 	s.deleteClient(id)
 }
+
+func restorePhoneRecoveredEdit(e *events.Message) *events.Message {
+	if e == nil || e.SourceWebMsg == nil || e.Message.GetProtocolMessage() != nil {
+		return e
+	}
+	raw := events.UnwrapMessage(e.RawMessage)
+	if raw.GetProtocolMessage().GetType() != waE2E.ProtocolMessage_MESSAGE_EDIT {
+		return e
+	}
+	restored := *e
+	restored.Message = raw
+	if editID := e.SourceWebMsg.GetKey().GetID(); editID != "" {
+		restored.Info.ID = types.MessageID(editID)
+	}
+	return &restored
+}
+
 func (s *Whatsmiau) handleMessageEvent(id string, instance *models.Instance, e *events.Message, eventMap map[webhookConfigEvent]bool) {
+	e = restorePhoneRecoveredEdit(e)
 	statusFrame := isNonNewsletterStatusFrame(e)
 	if statusFrame && !isStatusReaction(e) {
 		return
@@ -428,9 +446,9 @@ func (s *Whatsmiau) handleMessageEvent(id string, instance *models.Instance, e *
 		return
 	}
 
-	// Only upserts are deduplicated, after every filter above, and a copy counts as handled only once the
-	// webhook accepted it (see recoveredDedupe). Edits and deletes are not deduplicated (a recovered edit
-	// may only decrypt on a later copy; repeating it is harmless).
+	// Recovered upserts are deduplicated after every filter above, and a copy counts as handled only once
+	// the webhook accepted it (see recoveredDedupe). Recovered edits are deduplicated the same way in
+	// handleMessageEditEvent, once their content is resolved; deletes are not deduplicated.
 	dedupeKey, dedupe := s.recoveredDedupeKey(id, e)
 	if dedupe && s.recoveredSeen.wasDelivered(dedupeKey) {
 		zap.L().Debug("dropping duplicate recovered message", zap.String("instance", id), zap.String("message_id", string(e.Info.ID)))
@@ -612,6 +630,14 @@ func (s *Whatsmiau) handleMessageEditEvent(id string, instance *models.Instance,
 		zap.String("original_id", originalKey.Id),
 		zap.String("message_type", messageType),
 	)
+	// A recovered edit can arrive twice: from the linked phone and from the sender's resend. Both carry the
+	// edit's own ID, so it is sent once; a copy that fails to resolve above is never offered.
+	if key, ok := s.recoveredDedupeKey(id, e); ok {
+		s.recoveredSeen.offer("edit|"+key, func(done func(delivered bool)) {
+			s.emitTracked(wookEvent, instance.Webhook, done)
+		})
+		return
+	}
 	s.emit(wookEvent, instance.Webhook)
 }
 
