@@ -282,24 +282,61 @@ func TestRecoveredCopyWithoutContentDoesNotHideTheRealCopy(t *testing.T) {
 	}
 }
 
-// recoveredEditFromPhone mimics whatsmeow's ParseWebMessage for an edit answered by the phone: Info.ID is
-// rewritten to the edited message's ID, while the edit's own ID stays in SourceWebMsg.
+// recoveredEditFromPhone builds an edit answered by the linked phone the way whatsmeow delivers it: the
+// phone's WebMessageInfo goes through the real ParseWebMessage, which rewrites Info.ID to the edited
+// message's ID and replaces Message with the edited content, keeping the edit only in RawMessage.
 func recoveredEditFromPhone(editedID, editID types.MessageID) *events.Message {
-	evt := recoveredTestMessage(0, "REQ-EDIT")
-	evt.Info.ID = editedID
-	evt.SourceWebMsg = &waWeb.WebMessageInfo{Key: &waCommon.MessageKey{ID: proto.String(string(editID))}}
+	info := undecryptableGroupEvent().Info
+	text := "hello, edited"
+	return phoneAnswer(&waWeb.WebMessageInfo{
+		Key: &waCommon.MessageKey{
+			RemoteJID:   proto.String(info.Chat.String()),
+			ID:          proto.String(string(editID)),
+			Participant: proto.String(info.Sender.String()),
+		},
+		PushName:         proto.String(info.PushName),
+		MessageTimestamp: proto.Uint64(uint64(info.Timestamp.Unix())),
+		Message: &waE2E.Message{ProtocolMessage: &waE2E.ProtocolMessage{
+			Type:          waE2E.ProtocolMessage_MESSAGE_EDIT.Enum(),
+			Key:           &waCommon.MessageKey{RemoteJID: proto.String(info.Chat.String()), ID: proto.String(string(editedID)), Participant: proto.String(info.Sender.String())},
+			EditedMessage: &waE2E.Message{Conversation: &text},
+		}},
+	}, "REQ-EDIT")
+}
+
+// phoneAnswer parses a message answered by the linked phone with whatsmeow's ParseWebMessage and tags it
+// with the request ID, as handlePlaceholderResendResponse does.
+func phoneAnswer(web *waWeb.WebMessageInfo, requestID types.MessageID) *events.Message {
+	evt, err := (&whatsmeow.Client{}).ParseWebMessage(types.EmptyJID, web)
+	if err != nil {
+		panic(err)
+	}
+	evt.UnavailableRequestID = requestID
 	return evt
 }
 
+// A recovered original and its edit answered by the phone are two different webhooks: the original is
+// upserted, and the edit goes to messages.edited like an edit that arrived live.
 func TestRecoveredEditIsNotMistakenForTheRecoveredOriginal(t *testing.T) {
-	instance := &models.Instance{ID: "instance-1", Webhook: models.InstanceWebhook{Url: "https://webhook.example", Events: []string{"MESSAGES_UPSERT"}}}
-	service := undecryptableTestService()
-	service.emitter = make(chan emitter, 4)
-	original := recoveredTestMessage(1, "")
-	service.handleMessageEvent("instance-1", instance, original, webhookEventMap(instance.Webhook.Events))
-	service.handleMessageEvent("instance-1", instance, recoveredEditFromPhone(original.Info.ID, "3EB0EDIT"), webhookEventMap(instance.Webhook.Events))
-	if got := countUpserts(service); got != 2 {
-		t.Fatalf("messages.upsert sent %d times, want 2 (original and its edit)", got)
+	cases := map[string]struct {
+		events []string
+		want   []Wook
+	}{
+		"only MESSAGES_UPSERT":                {[]string{"MESSAGES_UPSERT"}, []Wook{WookMessagesUpsert}},
+		"MESSAGES_UPSERT and MESSAGES_EDITED": {[]string{"MESSAGES_UPSERT", "MESSAGES_EDITED"}, []Wook{WookMessagesUpsert, WookMessagesEdited}},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			instance := &models.Instance{ID: "instance-1", Webhook: models.InstanceWebhook{Url: "https://webhook.example", Events: tc.events}}
+			service := undecryptableTestService()
+			service.emitter = make(chan emitter, 4)
+			original := recoveredTestMessage(1, "")
+			service.handleMessageEvent("instance-1", instance, original, webhookEventMap(instance.Webhook.Events))
+			service.handleMessageEvent("instance-1", instance, recoveredEditFromPhone(original.Info.ID, "3EB0EDIT"), webhookEventMap(instance.Webhook.Events))
+			if got := emittedEvents(service); fmt.Sprint(got) != fmt.Sprint(tc.want) {
+				t.Fatalf("emitted %v, want %v", got, tc.want)
+			}
+		})
 	}
 }
 
@@ -343,8 +380,10 @@ func TestRecoveredEditFromPhoneDoesNotHideTheSendersEdit(t *testing.T) {
 		events []string
 		want   []Wook
 	}{
+		// The phone's answer and the sender's resend are the same edit: it is sent once.
 		"only MESSAGES_EDITED":                {[]string{"MESSAGES_EDITED"}, []Wook{WookMessagesEdited}},
-		"MESSAGES_UPSERT and MESSAGES_EDITED": {[]string{"MESSAGES_UPSERT", "MESSAGES_EDITED"}, []Wook{WookMessagesUpsert, WookMessagesEdited}},
+		"MESSAGES_UPSERT and MESSAGES_EDITED": {[]string{"MESSAGES_UPSERT", "MESSAGES_EDITED"}, []Wook{WookMessagesEdited}},
+		"only MESSAGES_UPSERT":                {[]string{"MESSAGES_UPSERT"}, nil},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
