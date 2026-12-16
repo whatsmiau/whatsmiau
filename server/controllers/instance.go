@@ -45,6 +45,7 @@ func NewInstances(repository interfaces.InstanceRepository, whatsmiau *whatsmiau
 // @Param        body  body      dto.CreateInstanceRequest  true  "Instance creation parameters"
 // @Success      201   {object}  dto.CreateInstanceResponse
 // @Failure      400   {object}  utils.HTTPErrorResponse
+// @Failure      409   {object}  utils.HTTPErrorResponse
 // @Failure      422   {object}  utils.HTTPErrorResponse
 // @Failure      500   {object}  utils.HTTPErrorResponse
 // @Router       /v1/instance [post]
@@ -96,6 +97,14 @@ func (s *Instance) Create(ctx echo.Context) error {
 	// If migration data is present, import the Baileys session
 	if request.Migration != nil {
 		result, err := s.whatsmiau.Migrate(c, request.InstanceName, request.Migration.Creds, request.Migration.PreKeys)
+		if errors.Is(err, whatsmiau.ErrMigrationSessionInUse) {
+			// Nothing was persisted for this session: drop the instance created
+			// above so the refused request leaves no record behind.
+			if delErr := s.repo.Delete(c, request.InstanceName); delErr != nil {
+				zap.L().Error("failed to delete instance after refused migration", zap.Error(delErr))
+			}
+			return utils.HTTPFail(ctx, http.StatusConflict, err, err.Error())
+		}
 		if err != nil {
 			zap.L().Error("failed to migrate instance", zap.Error(err))
 			return utils.HTTPFail(ctx, http.StatusInternalServerError, err, "failed to migrate instance")

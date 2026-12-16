@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sync"
 
@@ -184,26 +185,11 @@ func (s *Whatsmiau) Migrate(ctx context.Context, instanceID string, credsRaw jso
 	lock.Lock()
 	defer lock.Unlock()
 
-	// Save device
-	if err := s.container.PutDevice(ctx, device); err != nil {
-		return nil, fmt.Errorf("failed to save device: %w", err)
-	}
-	zap.L().Info("migration: device saved", zap.String("jid", jid.String()))
-
-	// Import pre-keys via raw SQL
-	preKeysImported := 0
-	if len(preKeys) > 0 {
-		preKeysImported, err = s.importPreKeys(ctx, jid.String(), preKeys)
-		if err != nil {
-			zap.L().Error("migration: failed to import some pre-keys", zap.Error(err))
-		}
-	}
-
-	// Update instance remoteJID
-	if _, err := s.repo.Update(ctx, instanceID, &models.Instance{
-		RemoteJID: jid.String(),
-	}); err != nil {
-		zap.L().Error("migration: failed to update instance remoteJID", zap.Error(err))
+	// Claim the JID and persist the device, its pre-keys and the instance's
+	// remoteJID before any client exists for it.
+	preKeysImported, err := s.claimMigratedDevice(ctx, instanceID, device, preKeys)
+	if err != nil {
+		return nil, err
 	}
 
 	// Create client and connect
@@ -224,6 +210,74 @@ func (s *Whatsmiau) Migrate(ctx context.Context, instanceID string, credsRaw jso
 		PreKeys:   preKeysImported,
 		Connected: connected,
 	}, nil
+}
+
+// ErrMigrationSessionInUse is returned when the migrated session's JID is
+// already held by a device or by another instance on this server.
+var ErrMigrationSessionInUse = errors.New("this WhatsApp session is already linked to another instance")
+
+// migrationClaimMu serializes the check-and-claim of migrated JIDs across all
+// instances, so two concurrent migrations cannot both see a JID as free.
+var migrationClaimMu sync.Mutex
+
+// claimMigratedDevice persists a migrated device only when its JID belongs to
+// no one else on this server. The JID comes from the caller's creds and is not
+// proven by any signature we can check, and whatsmeow's PutDevice is an upsert
+// by JID: without this check, a migration naming another instance's JID would
+// rewrite that device's row, inject pre-keys into it, and point a second
+// instance at it, so that deleting the migrated instance deletes the device.
+func (s *Whatsmiau) claimMigratedDevice(ctx context.Context, instanceID string, device *store.Device, preKeys []dto.MigrationPreKey) (int, error) {
+	migrationClaimMu.Lock()
+	defer migrationClaimMu.Unlock()
+
+	jid := *device.ID
+	existing, err := s.container.GetDevice(ctx, jid)
+	if err != nil {
+		return 0, fmt.Errorf("failed to check existing device: %w", err)
+	}
+	if existing != nil {
+		zap.L().Warn("migration: refused, device already exists", zap.String("instance", instanceID), zap.String("jid", jid.String()))
+		return 0, ErrMigrationSessionInUse
+	}
+
+	// An instance can keep its remoteJID after its device is gone (logout does
+	// not clear it). Restart and startup resolve devices by remoteJID, so a
+	// second instance with the same one must not be created either.
+	instances, err := s.repo.List(ctx, "")
+	if err != nil {
+		return 0, fmt.Errorf("failed to list instances: %w", err)
+	}
+	for _, inst := range instances {
+		if inst.ID == instanceID || inst.RemoteJID == "" {
+			continue
+		}
+		other, parseErr := types.ParseJID(inst.RemoteJID)
+		if inst.RemoteJID == jid.String() || (parseErr == nil && other == jid) {
+			zap.L().Warn("migration: refused, remoteJID held by another instance", zap.String("instance", instanceID), zap.String("jid", jid.String()), zap.String("holder", inst.ID))
+			return 0, ErrMigrationSessionInUse
+		}
+	}
+
+	if err := s.container.PutDevice(ctx, device); err != nil {
+		return 0, fmt.Errorf("failed to save device: %w", err)
+	}
+	zap.L().Info("migration: device saved", zap.String("jid", jid.String()))
+
+	preKeysImported := 0
+	if len(preKeys) > 0 {
+		preKeysImported, err = s.importPreKeys(ctx, jid.String(), preKeys)
+		if err != nil {
+			zap.L().Error("migration: failed to import some pre-keys", zap.Error(err))
+		}
+	}
+
+	if _, err := s.repo.Update(ctx, instanceID, &models.Instance{
+		RemoteJID: jid.String(),
+	}); err != nil {
+		zap.L().Error("migration: failed to update instance remoteJID", zap.Error(err))
+	}
+
+	return preKeysImported, nil
 }
 
 func (s *Whatsmiau) importPreKeys(ctx context.Context, jidStr string, preKeys []dto.MigrationPreKey) (int, error) {

@@ -6169,6 +6169,12 @@
                             "$ref": "#/definitions/utils.AuthenticationErrorResponse"
                         }
                     },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/utils.HTTPErrorResponse"
+                        }
+                    },
                     "422": {
                         "description": "Unprocessable Entity",
                         "schema": {
@@ -6487,6 +6493,12 @@
                         "description": "Unauthorized",
                         "schema": {
                             "$ref": "#/definitions/utils.AuthenticationErrorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/utils.HTTPErrorResponse"
                         }
                     },
                     "422": {
