@@ -89,23 +89,17 @@ func (s *Instance) Create(ctx echo.Context) error {
 	}
 
 	c := ctx.Request().Context()
-	if err := s.repo.Create(c, request.Instance); err != nil {
-		zap.L().Error("failed to create instance", zap.Error(err))
-		return utils.HTTPFail(ctx, http.StatusInternalServerError, err, "failed to create instance")
-	}
 
-	// If migration data is present, import the Baileys session
+	// A migration creates the instance itself, once the session's JID is claimed.
 	if request.Migration != nil {
-		result, err := s.whatsmiau.Migrate(c, request.InstanceName, request.Migration.Creds, request.Migration.PreKeys)
-		if errors.Is(err, whatsmiau.ErrMigrationSessionInUse) {
-			// Nothing was persisted for this session: drop the instance created
-			// above so the refused request leaves no record behind.
-			if delErr := s.repo.Delete(c, request.InstanceName); delErr != nil {
-				zap.L().Error("failed to delete instance after refused migration", zap.Error(delErr))
-			}
+		result, err := s.whatsmiau.Migrate(c, request.Instance, request.Migration.Creds, request.Migration.PreKeys)
+		switch {
+		case errors.Is(err, whatsmiau.ErrMigrationSessionInUse):
 			return utils.HTTPFail(ctx, http.StatusConflict, err, err.Error())
-		}
-		if err != nil {
+		case errors.Is(err, whatsmiau.ErrMigrationCreateInstance):
+			zap.L().Error("failed to create instance", zap.Error(err))
+			return utils.HTTPFail(ctx, http.StatusInternalServerError, err, "failed to create instance")
+		case err != nil:
 			zap.L().Error("failed to migrate instance", zap.Error(err))
 			return utils.HTTPFail(ctx, http.StatusInternalServerError, err, "failed to migrate instance")
 		}
@@ -119,6 +113,11 @@ func (s *Instance) Create(ctx echo.Context) error {
 				Connected: result.Connected,
 			},
 		})
+	}
+
+	if err := s.repo.Create(c, request.Instance); err != nil {
+		zap.L().Error("failed to create instance", zap.Error(err))
+		return utils.HTTPFail(ctx, http.StatusInternalServerError, err, "failed to create instance")
 	}
 
 	return ctx.JSON(http.StatusCreated, dto.CreateInstanceResponse{

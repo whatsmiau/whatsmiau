@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -21,16 +22,21 @@ import (
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/util/keys"
 
+	"github.com/verbeux-ai/whatsmiau/env"
+	"github.com/verbeux-ai/whatsmiau/interfaces"
 	"github.com/verbeux-ai/whatsmiau/lib/whatsmiau"
 	"github.com/verbeux-ai/whatsmiau/models"
 )
 
 // migrationCore wires a real core to an sqlite whatsmeow store, so Create runs
-// the real Migrate. Only refused or invalid migrations are exercised: both
-// return before any client connects to WhatsApp.
-func migrationCore(t *testing.T, repo *inMemoryInstanceRepo) (*whatsmiau.Whatsmiau, *sqlstore.Container) {
+// the real Migrate. Only migrations that fail are exercised: they return
+// before any client connects to WhatsApp.
+func migrationCore(t *testing.T, repo interfaces.InstanceRepository) (*whatsmiau.Whatsmiau, *sqlstore.Container) {
 	t.Helper()
 	dbURL := "file:" + filepath.Join(t.TempDir(), "whatsmeow.db") + "?_foreign_keys=on"
+	oldDialect, oldURL := env.Env.DBDialect, env.Env.DBURL
+	env.Env.DBDialect, env.Env.DBURL = "sqlite3", dbURL
+	t.Cleanup(func() { env.Env.DBDialect, env.Env.DBURL = oldDialect, oldURL })
 	container, err := sqlstore.New(context.Background(), "sqlite3", dbURL, nil)
 	if err != nil {
 		t.Fatalf("sqlstore.New: %v", err)
@@ -96,7 +102,7 @@ func migrationCreateBody(t *testing.T, instanceName, jid string) string {
 	return string(body)
 }
 
-func serveMigrationCreate(t *testing.T, repo *inMemoryInstanceRepo, core *whatsmiau.Whatsmiau, body string) *httptest.ResponseRecorder {
+func serveMigrationCreate(t *testing.T, repo interfaces.InstanceRepository, core *whatsmiau.Whatsmiau, body string) *httptest.ResponseRecorder {
 	t.Helper()
 	controller := NewInstances(repo, core)
 	app := echo.New()
@@ -109,7 +115,14 @@ func serveMigrationCreate(t *testing.T, repo *inMemoryInstanceRepo, core *whatsm
 	return rec
 }
 
-func TestCreateRefusedMigrationReturns409AndDeletesInstance(t *testing.T) {
+// createFailingRepo fails Create, as an unavailable instance store would.
+type createFailingRepo struct{ *inMemoryInstanceRepo }
+
+func (createFailingRepo) Create(context.Context, *models.Instance) error {
+	return errors.New("redis unavailable")
+}
+
+func TestCreateRefusedMigrationReturns409WithoutCreatingInstance(t *testing.T) {
 	victimJID := types.NewADJID("5511999999999", 0, 12)
 	repo := newInMemoryInstanceRepo(models.Instance{ID: "victim", RemoteJID: victimJID.String()})
 	core, container := migrationCore(t, repo)
@@ -142,10 +155,8 @@ func TestCreateRefusedMigrationReturns409AndDeletesInstance(t *testing.T) {
 	if resp.Message != want || resp.ErrorMessage != want {
 		t.Fatalf("message = %q, errorMessage = %q, want %q", resp.Message, resp.ErrorMessage, want)
 	}
-	// The Manager releases its reservation only after confirming the core
-	// holds no record for the refused instance.
 	if _, ok := repo.byID["attacker"]; ok {
-		t.Fatal("refused migration left the created instance behind")
+		t.Fatal("refused migration created the instance")
 	}
 	if _, ok := repo.byID["victim"]; !ok {
 		t.Fatal("victim instance was removed")
@@ -153,9 +164,33 @@ func TestCreateRefusedMigrationReturns409AndDeletesInstance(t *testing.T) {
 	if stored, err := container.GetDevice(context.Background(), victimJID); err != nil || stored == nil {
 		t.Fatalf("victim device after refused migration: %v, %v", stored, err)
 	}
+
+	// The refused name stays free for the next valid creation.
+	again := serveMigrationCreate(t, repo, core, `{"instanceName":"attacker"}`)
+	if again.Code != http.StatusCreated {
+		t.Fatalf("reusing the name: status = %d (body=%s)", again.Code, again.Body.String())
+	}
 }
 
-func TestCreateFailedMigrationStill500AndKeepsInstance(t *testing.T) {
+func TestCreateMigrationReleasesSessionWhenInstanceCreateFails(t *testing.T) {
+	jid := types.NewADJID("5511999999999", 0, 12)
+	repo := createFailingRepo{newInMemoryInstanceRepo()}
+	core, container := migrationCore(t, repo)
+
+	rec := serveMigrationCreate(t, repo, core, migrationCreateBody(t, "inst", jid.String()))
+
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want %d (body=%s)", rec.Code, http.StatusInternalServerError, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), `"message":"failed to create instance"`) {
+		t.Fatalf("unexpected body: %s", rec.Body.String())
+	}
+	if stored, err := container.GetDevice(context.Background(), jid); err != nil || stored != nil {
+		t.Fatalf("device left behind: %v, %v", stored, err)
+	}
+}
+
+func TestCreateInvalidMigrationReturns500WithoutCreatingInstance(t *testing.T) {
 	repo := newInMemoryInstanceRepo()
 	core, _ := migrationCore(t, repo)
 
@@ -173,7 +208,7 @@ func TestCreateFailedMigrationStill500AndKeepsInstance(t *testing.T) {
 	if !strings.Contains(rec.Body.String(), `"message":"failed to migrate instance"`) {
 		t.Fatalf("unexpected body: %s", rec.Body.String())
 	}
-	if _, ok := repo.byID["inst"]; !ok {
-		t.Fatal("instance was deleted on a non-conflict migration failure")
+	if _, ok := repo.byID["inst"]; ok {
+		t.Fatal("invalid migration created the instance")
 	}
 }

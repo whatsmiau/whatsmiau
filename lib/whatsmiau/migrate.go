@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"time"
 
 	_ "github.com/lib/pq"
 	_ "github.com/mattn/go-sqlite3"
@@ -83,7 +84,11 @@ type MigrateResult struct {
 	Connected bool
 }
 
-func (s *Whatsmiau) Migrate(ctx context.Context, instanceID string, credsRaw json.RawMessage, preKeys []dto.MigrationPreKey) (*MigrateResult, error) {
+// Migrate imports a Baileys session and creates the instance that owns it. The
+// instance record is created only after the session's JID is claimed, so a
+// refused or failed migration leaves no instance behind.
+func (s *Whatsmiau) Migrate(ctx context.Context, instance *models.Instance, credsRaw json.RawMessage, preKeys []dto.MigrationPreKey) (*MigrateResult, error) {
+	instanceID := instance.ID
 	var creds baileysCreds
 	if err := json.Unmarshal(credsRaw, &creds); err != nil {
 		return nil, fmt.Errorf("failed to parse creds: %w", err)
@@ -185,9 +190,7 @@ func (s *Whatsmiau) Migrate(ctx context.Context, instanceID string, credsRaw jso
 	lock.Lock()
 	defer lock.Unlock()
 
-	// Claim the JID and persist the device, its pre-keys and the instance's
-	// remoteJID before any client exists for it.
-	preKeysImported, err := s.claimMigratedDevice(ctx, instanceID, device, preKeys)
+	preKeysImported, err := s.persistMigration(ctx, instance, device, preKeys)
 	if err != nil {
 		return nil, err
 	}
@@ -216,29 +219,30 @@ func (s *Whatsmiau) Migrate(ctx context.Context, instanceID string, credsRaw jso
 // already held by a device or by another instance on this server.
 var ErrMigrationSessionInUse = errors.New("this WhatsApp session is already linked to another instance")
 
-// migrationClaimMu serializes the check-and-claim of migrated JIDs across all
-// instances, so two concurrent migrations cannot both see a JID as free.
-var migrationClaimMu sync.Mutex
+// ErrMigrationCreateInstance wraps a failure to create the instance record
+// after the session was claimed. The claim is released before returning.
+var ErrMigrationCreateInstance = errors.New("failed to create instance")
 
-// claimMigratedDevice persists a migrated device only when its JID belongs to
-// no one else on this server. The JID comes from the caller's creds and is not
-// proven by any signature we can check, and whatsmeow's PutDevice is an upsert
-// by JID: without this check, a migration naming another instance's JID would
-// rewrite that device's row, inject pre-keys into it, and point a second
-// instance at it, so that deleting the migrated instance deletes the device.
-func (s *Whatsmiau) claimMigratedDevice(ctx context.Context, instanceID string, device *store.Device, preKeys []dto.MigrationPreKey) (int, error) {
-	migrationClaimMu.Lock()
-	defer migrationClaimMu.Unlock()
+// insertDeviceIfAbsentQuery mirrors the columns of whatsmeow's PutDevice, but
+// never touches an existing row: whatsmeow upserts by JID, so the session's
+// owner is decided here, atomically in the database, by whoever inserts first.
+const insertDeviceIfAbsentQuery = `
+	INSERT INTO whatsmeow_device (jid, lid, registration_id, noise_key, identity_key,
+								  signed_pre_key, signed_pre_key_id, signed_pre_key_sig,
+								  adv_key, adv_details, adv_account_sig, adv_account_sig_key, adv_device_sig,
+								  platform, business_name, push_name, facebook_uuid, lid_migration_ts, companion_meta_nonce)
+	VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
+	ON CONFLICT (jid) DO NOTHING
+`
 
+// persistMigration claims the session's JID, stores its device and pre-keys
+// and creates the instance with that remoteJID. The JID comes from the
+// caller's creds and nothing proves it belongs to them, so the migration is
+// refused when the JID is another instance's remoteJID or already has a
+// device. If the instance cannot be created, the device inserted here is
+// removed so that the same migration can be retried.
+func (s *Whatsmiau) persistMigration(ctx context.Context, instance *models.Instance, device *store.Device, preKeys []dto.MigrationPreKey) (int, error) {
 	jid := *device.ID
-	existing, err := s.container.GetDevice(ctx, jid)
-	if err != nil {
-		return 0, fmt.Errorf("failed to check existing device: %w", err)
-	}
-	if existing != nil {
-		zap.L().Warn("migration: refused, device already exists", zap.String("instance", instanceID), zap.String("jid", jid.String()))
-		return 0, ErrMigrationSessionInUse
-	}
 
 	// An instance can keep its remoteJID after its device is gone (logout does
 	// not clear it). Restart and startup resolve devices by remoteJID, so a
@@ -248,17 +252,29 @@ func (s *Whatsmiau) claimMigratedDevice(ctx context.Context, instanceID string, 
 		return 0, fmt.Errorf("failed to list instances: %w", err)
 	}
 	for _, inst := range instances {
-		if inst.ID == instanceID || inst.RemoteJID == "" {
+		if inst.RemoteJID == "" {
 			continue
 		}
 		other, parseErr := types.ParseJID(inst.RemoteJID)
 		if inst.RemoteJID == jid.String() || (parseErr == nil && other == jid) {
-			zap.L().Warn("migration: refused, remoteJID held by another instance", zap.String("instance", instanceID), zap.String("jid", jid.String()), zap.String("holder", inst.ID))
+			zap.L().Warn("migration: refused, remoteJID held by another instance", zap.String("instance", instance.ID), zap.String("jid", jid.String()), zap.String("holder", inst.ID))
 			return 0, ErrMigrationSessionInUse
 		}
 	}
 
+	claimed, err := insertDeviceIfAbsent(ctx, device)
+	if err != nil {
+		return 0, fmt.Errorf("failed to save device: %w", err)
+	}
+	if !claimed {
+		zap.L().Warn("migration: refused, device already exists", zap.String("instance", instance.ID), zap.String("jid", jid.String()))
+		return 0, ErrMigrationSessionInUse
+	}
+
+	// The row is ours now; PutDevice only refreshes the same metadata on it and
+	// wires the device's stores for the client.
 	if err := s.container.PutDevice(ctx, device); err != nil {
+		releaseMigratedDevice(ctx, device)
 		return 0, fmt.Errorf("failed to save device: %w", err)
 	}
 	zap.L().Info("migration: device saved", zap.String("jid", jid.String()))
@@ -271,13 +287,84 @@ func (s *Whatsmiau) claimMigratedDevice(ctx context.Context, instanceID string, 
 		}
 	}
 
-	if _, err := s.repo.Update(ctx, instanceID, &models.Instance{
-		RemoteJID: jid.String(),
-	}); err != nil {
-		zap.L().Error("migration: failed to update instance remoteJID", zap.Error(err))
+	record := *instance
+	record.RemoteJID = jid.String()
+	if err := s.repo.Create(ctx, &record); err != nil {
+		releaseMigratedDevice(ctx, device)
+		return 0, fmt.Errorf("%w: %w", ErrMigrationCreateInstance, err)
 	}
 
 	return preKeysImported, nil
+}
+
+func insertDeviceIfAbsent(ctx context.Context, device *store.Device) (bool, error) {
+	db, err := sql.Open(env.Env.DBDialect, env.Env.DBURL)
+	if err != nil {
+		return false, err
+	}
+	defer db.Close()
+
+	// facebook_uuid stays NULL: migrated sessions never carry one.
+	res, err := db.ExecContext(ctx, insertDeviceIfAbsentQuery,
+		device.ID, device.LID, device.RegistrationID, device.NoiseKey.Priv[:], device.IdentityKey.Priv[:],
+		device.SignedPreKey.Priv[:], device.SignedPreKey.KeyID, device.SignedPreKey.Signature[:],
+		device.AdvSecretKey, device.Account.Details, device.Account.AccountSignature, device.Account.AccountSignatureKey, device.Account.DeviceSignature,
+		device.Platform, device.BusinessName, device.PushName, nil, device.LIDMigrationTimestamp, device.CompanionMetaNonce,
+	)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return n == 1, nil
+}
+
+// releaseMigratedDevice deletes the device row this migration inserted, and its
+// pre-keys. The noise key in the condition keeps it from removing a row that
+// another attempt inserted after this one was released. It runs even if the
+// request was canceled, since leaving the row would block every retry.
+func releaseMigratedDevice(ctx context.Context, device *store.Device) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+
+	logFailure := func(err error) {
+		zap.L().Error("migration: failed to release claimed device", zap.String("jid", device.ID.String()), zap.Error(err))
+	}
+	db, err := sql.Open(env.Env.DBDialect, env.Env.DBURL)
+	if err != nil {
+		logFailure(err)
+		return
+	}
+	defer db.Close()
+
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		logFailure(err)
+		return
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, "DELETE FROM whatsmeow_device WHERE jid=$1 AND noise_key=$2", device.ID, device.NoiseKey.Priv[:])
+	if err != nil {
+		logFailure(err)
+		return
+	}
+	if n, err := res.RowsAffected(); err != nil || n == 0 {
+		if err != nil {
+			logFailure(err)
+		}
+		return
+	}
+	// Pre-keys cascade with foreign keys on; delete them explicitly for
+	// connections where SQLite foreign keys are off.
+	if _, err := tx.ExecContext(ctx, "DELETE FROM whatsmeow_pre_keys WHERE jid=$1", device.ID); err != nil {
+		logFailure(err)
+		return
+	}
+	if err := tx.Commit(); err != nil {
+		logFailure(err)
+	}
 }
 
 func (s *Whatsmiau) importPreKeys(ctx context.Context, jidStr string, preKeys []dto.MigrationPreKey) (int, error) {
