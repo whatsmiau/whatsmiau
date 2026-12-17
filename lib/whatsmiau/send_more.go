@@ -409,6 +409,12 @@ func (s *Whatsmiau) SendPoll(ctx context.Context, data *SendPollRequest) (*SendP
 		return nil, err
 	}
 
+	// whatsmeow emits no message event for what this client sends, so the
+	// options are cached here; otherwise votes would arrive undecoded. Votes can
+	// come addressed by phone number or by LID, so both are stored.
+	pn, lid := s.extractJidLid(ctx, data.InstanceID, resolved)
+	cachePollOptions([]string{pn, lid}, res.ID, data.Values)
+
 	return &SendPollResponse{ID: res.ID, CreatedAt: res.Timestamp, ServerID: res.ServerID}, nil
 }
 
