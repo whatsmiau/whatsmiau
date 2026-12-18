@@ -2,7 +2,6 @@ package whatsmiau
 
 import (
 	"bytes"
-	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -1518,27 +1517,11 @@ func (s *Whatsmiau) convertEventMessage(id string, instance *models.Instance, ev
 
 	// Store poll creation options in Redis for later vote decryption
 	if raw.PollCreationMessage != nil {
-		chatJid := e.Info.Chat.ToNonAD().String()
-		cacheKey := "poll:cache:" + chatJid + ":" + e.Info.ID
-		entry := PollCreationEntry{
-			Options:   make([]PollOptionHash, len(raw.PollCreationMessage.Options)),
-			CreatedAt: time.Now(),
-		}
+		names := make([]string, len(raw.PollCreationMessage.Options))
 		for i, opt := range raw.PollCreationMessage.Options {
-			hash := sha256.Sum256([]byte(opt.OptionName))
-			entry.Options[i] = PollOptionHash{Name: opt.OptionName, Hash: hash}
+			names[i] = opt.OptionName
 		}
-		if data, err := json.Marshal(entry); err == nil {
-			if err := services.Redis().Set(context.Background(), cacheKey, data, 7*24*time.Hour).Err(); err != nil {
-				zap.L().Error("failed to store poll creation in redis",
-					zap.Error(err),
-					zap.String("cache_key", cacheKey))
-			}
-		} else {
-			zap.L().Error("failed to marshal poll creation entry",
-				zap.Error(err),
-				zap.String("cache_key", cacheKey))
-		}
+		cachePollOptions([]string{e.Info.Chat.ToNonAD().String()}, e.Info.ID, names)
 	}
 
 	// Upload media (URL / Base64) when needed
@@ -1581,7 +1564,7 @@ func (s *Whatsmiau) convertEventMessage(id string, instance *models.Instance, ev
 	if raw.PollUpdateMessage != nil && raw.PollUpdateMessage.PollCreationMessageKey != nil {
 		chatJid := e.Info.Chat.ToNonAD().String()
 		origMsgID := raw.PollUpdateMessage.PollCreationMessageKey.Id
-		cacheKey := "poll:cache:" + chatJid + ":" + origMsgID
+		cacheKey := pollCacheKey(chatJid, origMsgID)
 
 		if decrypted, err := client.DecryptPollVote(ctx, evt); err == nil && decrypted != nil {
 			selectedHashes := decrypted.GetSelectedOptions()
