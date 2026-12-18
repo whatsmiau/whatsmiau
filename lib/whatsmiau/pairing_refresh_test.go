@@ -4,226 +4,476 @@ import (
 	"context"
 	"errors"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/puzpuzpuz/xsync/v4"
+	"github.com/verbeux-ai/whatsmiau/models"
 	"go.mau.fi/whatsmeow"
+	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/types/events"
 )
 
-type pairPhoneCall struct {
-	phone string
-	push  bool
+const (
+	refreshTestID    = "instance"
+	refreshTestPhone = "5511999999999"
+)
+
+// fakePairPhone stands in for client.PairPhone. Each call takes the next
+// result; a call whose result has a gate waits for it to close.
+type fakePairPhone struct {
+	mu      sync.Mutex
+	pushes  []bool
+	results []fakePairResult
+	entered chan struct{}
 }
 
-// pairingTestService is a service in the middle of a code pairing for id,
-// observed with client and showing the code "OLD1-CODE".
-func pairingTestService(id string, client *whatsmeow.Client) *Whatsmiau {
+type fakePairResult struct {
+	code string
+	err  error
+	gate chan struct{}
+}
+
+func (f *fakePairPhone) call(ctx context.Context, _ *whatsmeow.Client, phone string, push bool) (string, error) {
+	f.mu.Lock()
+	if phone != refreshTestPhone {
+		f.mu.Unlock()
+		return "", errors.New("unexpected phone " + phone)
+	}
+	f.pushes = append(f.pushes, push)
+	result := fakePairResult{code: "NEXT-CODE"}
+	if len(f.results) > 0 {
+		result, f.results = f.results[0], f.results[1:]
+	}
+	f.mu.Unlock()
+	if f.entered != nil {
+		f.entered <- struct{}{}
+	}
+	if result.gate != nil {
+		select {
+		case <-result.gate:
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+	}
+	return result.code, result.err
+}
+
+func (f *fakePairPhone) calls() []bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]bool(nil), f.pushes...)
+}
+
+func newRefreshTestClient() *whatsmeow.Client {
+	device := &store.Device{}
+	device.SetAllStores(&store.NoopStore{})
+	return whatsmeow.NewClient(device, nil)
+}
+
+// refreshTestService is a service in the middle of a code pairing observed
+// with the returned client and showing the code "OLD1-CODE", which the phone
+// is about to reject.
+func refreshTestService(t *testing.T, results ...fakePairResult) (*Whatsmiau, *whatsmeow.Client, *fakePairPhone) {
+	t.Helper()
+	client := newRefreshTestClient()
+
+	fake := &fakePairPhone{results: results}
 	service := &Whatsmiau{
-		qrCache:           xsync.NewMap[string, string](),
-		pairingCache:      xsync.NewMap[string, string](),
-		pairingErrorCache: xsync.NewMap[string, string](),
-		observerRunning:   xsync.NewMap[string, *whatsmeow.Client](),
-		lockConnection:    xsync.NewMap[string, *sync.Mutex](),
+		clients:            xsync.NewMap[string, *whatsmeow.Client](),
+		qrCache:            xsync.NewMap[string, string](),
+		pairingCache:       xsync.NewMap[string, string](),
+		pairingErrorCache:  xsync.NewMap[string, string](),
+		observerRunning:    xsync.NewMap[string, *whatsmeow.Client](),
+		lockConnection:     xsync.NewMap[string, *sync.Mutex](),
+		pairPhoneSlots:     xsync.NewMap[string, chan struct{}](),
+		connectPhoneNumber: xsync.NewMap[string, string](),
+		pairPhone:          fake.call,
 	}
-	service.qrCache.Store(id, "qr")
-	service.observerRunning.Store(id, client)
-	service.pairingCache.Store(id, "OLD1-CODE")
-	return service
+	service.clients.Store(refreshTestID, client)
+	service.connectPhoneNumber.Store(refreshTestID, refreshTestPhone)
+	service.observerRunning.Store(refreshTestID, client)
+	service.qrCache.Store(refreshTestID, "qr")
+	service.pairingCache.Store(refreshTestID, "OLD1-CODE")
+	return service, client, fake
 }
 
-func recordPairPhone(service *Whatsmiau, code string, err error) *[]pairPhoneCall {
-	var mu sync.Mutex
-	calls := &[]pairPhoneCall{}
-	service.pairPhone = func(_ context.Context, _ *whatsmeow.Client, phone string, push bool) (string, error) {
-		mu.Lock()
-		defer mu.Unlock()
-		*calls = append(*calls, pairPhoneCall{phone, push})
-		return code, err
-	}
-	return calls
-}
-
-func TestPairCodeRefreshReplacesTheCachedCode(t *testing.T) {
-	const id = "instance"
-	client := &whatsmeow.Client{}
-	service := pairingTestService(id, client)
-	service.pairingErrorCache.Store(id, "unavailable")
-	calls := recordPairPhone(service, "NEW2-CODE", nil)
-
-	service.refreshPairingCode(context.Background(), id, client, "5511999999999", false)
-
-	if got, _ := service.pairingCache.Load(id); got != "NEW2-CODE" {
-		t.Fatalf("cached code = %q, want NEW2-CODE", got)
-	}
-	if len(*calls) != 1 || (*calls)[0] != (pairPhoneCall{"5511999999999", false}) {
-		t.Fatalf("PairPhone calls = %+v, want one without push notification", *calls)
-	}
-	if got := service.pairingFailure(id); got != "" {
-		t.Fatalf("pairingFailure = %q, want empty", got)
-	}
-	// Connect serves the code through ensurePairingCode.
-	if got := service.ensurePairingCode(context.Background(), id, client, "5511999999999"); got != "NEW2-CODE" {
-		t.Fatalf("ensurePairingCode = %q, want NEW2-CODE", got)
-	}
-	if len(*calls) != 1 {
-		t.Fatalf("ensurePairingCode requested another code: %+v", *calls)
+// deliverRefresh hands a PairCodeRefresh to the observer's handler and runs
+// the automatic refresh it starts, if any, to completion.
+func deliverRefresh(service *Whatsmiau, client *whatsmeow.Client, manual bool) {
+	if refresh := service.startPairingRefresh(refreshTestID, client, manual); refresh != nil {
+		service.runPairingRefresh(context.Background(), refreshTestID, client, refreshTestPhone, refresh)
 	}
 }
 
-func TestPairCodeRefreshForcedManualOnlyDropsTheCode(t *testing.T) {
-	const id = "instance"
-	client := &whatsmeow.Client{}
-	service := pairingTestService(id, client)
-	calls := recordPairPhone(service, "NEW2-CODE", nil)
-
-	service.refreshPairingCode(context.Background(), id, client, "5511999999999", true)
-
-	if _, ok := service.pairingCache.Load(id); ok {
-		t.Fatal("forced manual refresh kept the old code")
+func connectForCode(t *testing.T, service *Whatsmiau, ctx context.Context) (string, string) {
+	t.Helper()
+	qr, code, pairingError, err := service.Connect(ctx, refreshTestID, refreshTestPhone)
+	if err != nil {
+		t.Fatalf("Connect: %v", err)
 	}
-	if len(*calls) != 0 {
-		t.Fatalf("forced manual refresh requested a code: %+v", *calls)
+	if qr != "qr" {
+		t.Fatalf("Connect qr = %q, want the cached one", qr)
 	}
+	return code, pairingError
+}
 
-	// The next connect request asks for a code the usual way.
-	if got := service.ensurePairingCode(context.Background(), id, client, "5511999999999"); got != "NEW2-CODE" {
-		t.Fatalf("ensurePairingCode = %q, want NEW2-CODE", got)
+func assertPushes(t *testing.T, fake *fakePairPhone, want ...bool) {
+	t.Helper()
+	got := fake.calls()
+	if len(got) != len(want) {
+		t.Fatalf("PairPhone push flags = %v, want %v", got, want)
 	}
-	if len(*calls) != 1 || !(*calls)[0].push {
-		t.Fatalf("PairPhone calls = %+v, want one with push notification", *calls)
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("PairPhone push flags = %v, want %v", got, want)
+		}
 	}
 }
 
-func TestPairCodeRefreshIgnoresAttemptsThatEnded(t *testing.T) {
-	const id = "instance"
-	client := &whatsmeow.Client{}
-
-	tests := map[string]func(*Whatsmiau){
-		"attempt torn down": func(s *Whatsmiau) { s.qrCache.Delete(id) },
-		"observer stopped":  func(s *Whatsmiau) { s.observerRunning.Delete(id) },
-		"another client":    func(s *Whatsmiau) { s.observerRunning.Store(id, &whatsmeow.Client{}) },
+func waitFor(t *testing.T, what string, done func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for !done() {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+		time.Sleep(time.Millisecond)
 	}
-	for name, end := range tests {
+}
+
+func TestPairCodeRefreshDropsTheRejectedCodeBeforeTheHandlerReturns(t *testing.T) {
+	for _, manual := range []bool{false, true} {
+		name := map[bool]string{false: "automatic", true: "manual"}[manual]
 		t.Run(name, func(t *testing.T) {
-			service := pairingTestService(id, client)
-			calls := recordPairPhone(service, "NEW2-CODE", nil)
-			end(service)
+			gate := make(chan struct{})
+			service, client, fake := refreshTestService(t, fakePairResult{code: "NEW2-CODE", gate: gate})
+			handler := service.pairCodeRefreshHandler(context.Background(), refreshTestID, client, refreshTestPhone)
 
-			service.refreshPairingCode(context.Background(), id, client, "5511999999999", false)
+			handler(&events.PairCodeRefresh{ForceManualRefresh: manual})
 
-			if got, _ := service.pairingCache.Load(id); got != "OLD1-CODE" {
-				t.Fatalf("cached code = %q, want it untouched", got)
+			if code, ok := service.pairingCache.Load(refreshTestID); ok {
+				t.Fatalf("rejected code %q still cached when the handler returned", code)
 			}
-			if len(*calls) != 0 {
-				t.Fatalf("PairPhone calls = %+v, want none", *calls)
+			served := make(chan string, 1)
+			go func() {
+				_, code, _, _ := service.Connect(context.Background(), refreshTestID, refreshTestPhone)
+				served <- code
+			}()
+			if !manual {
+				select {
+				case code := <-served:
+					t.Fatalf("Connect returned %q before the refreshed code was ready", code)
+				case <-time.After(50 * time.Millisecond):
+				}
 			}
+			close(gate)
+
+			if code := <-served; code != "NEW2-CODE" {
+				t.Fatalf("Connect served %q, want NEW2-CODE", code)
+			}
+			// One code: silent for the automatic refresh, notified for the manual one.
+			assertPushes(t, fake, manual)
 		})
 	}
 }
 
-func TestPairCodeRefreshDiscardsACodeForAnAttemptThatEndedMeanwhile(t *testing.T) {
-	const id = "instance"
-	client := &whatsmeow.Client{}
-	service := pairingTestService(id, client)
-	service.pairPhone = func(context.Context, *whatsmeow.Client, string, bool) (string, error) {
-		service.qrCache.Delete(id)
-		return "NEW2-CODE", nil
-	}
+func TestPairCodeRefreshManualAfterAutomaticWins(t *testing.T) {
+	t.Run("before the automatic request runs", func(t *testing.T) {
+		service, client, fake := refreshTestService(t, fakePairResult{code: "AUTO-CODE"}, fakePairResult{code: "PUSH-CODE"})
 
-	service.refreshPairingCode(context.Background(), id, client, "5511999999999", false)
-
-	if got, ok := service.pairingCache.Load(id); ok {
-		t.Fatalf("cached code = %q, want none", got)
-	}
-}
-
-func TestPairCodeRefreshFailureIsReported(t *testing.T) {
-	const id = "instance"
-	client := &whatsmeow.Client{}
-	service := pairingTestService(id, client)
-	recordPairPhone(service, "", errors.New("server returned error 500"))
-
-	service.refreshPairingCode(context.Background(), id, client, "5511999999999", false)
-
-	if _, ok := service.pairingCache.Load(id); ok {
-		t.Fatal("failed refresh kept the old code")
-	}
-	if got := service.pairingFailure(id); got != "unavailable" {
-		t.Fatalf("pairingFailure = %q, want unavailable", got)
-	}
-}
-
-func TestPairCodeRefreshAndConnectRequestOneCode(t *testing.T) {
-	const id = "instance"
-	client := &whatsmeow.Client{}
-	service := pairingTestService(id, client)
-
-	var calls atomic.Int32
-	entered := make(chan struct{})
-	release := make(chan struct{})
-	service.pairPhone = func(context.Context, *whatsmeow.Client, string, bool) (string, error) {
-		if calls.Add(1) == 1 {
-			close(entered)
-			<-release
+		automatic := service.startPairingRefresh(refreshTestID, client, false)
+		if service.startPairingRefresh(refreshTestID, client, true) != nil {
+			t.Fatal("a manual refresh must not request a code by itself")
 		}
-		return "NEW2-CODE", nil
-	}
+		service.runPairingRefresh(context.Background(), refreshTestID, client, refreshTestPhone, automatic)
 
-	refreshed := make(chan struct{})
+		if code, ok := service.pairingCache.Load(refreshTestID); ok {
+			t.Fatalf("cached %q, want the manual refresh to leave no code", code)
+		}
+		if code, _ := connectForCode(t, service, context.Background()); code != "PUSH-CODE" {
+			t.Fatalf("Connect served %q, want PUSH-CODE", code)
+		}
+		assertPushes(t, fake, false, true)
+	})
+
+	t.Run("while the automatic request is in flight", func(t *testing.T) {
+		gate := make(chan struct{})
+		service, client, fake := refreshTestService(t, fakePairResult{code: "AUTO-CODE", gate: gate}, fakePairResult{code: "PUSH-CODE"})
+		fake.entered = make(chan struct{}, 2)
+
+		automatic := service.startPairingRefresh(refreshTestID, client, false)
+		finished := make(chan struct{})
+		go func() {
+			service.runPairingRefresh(context.Background(), refreshTestID, client, refreshTestPhone, automatic)
+			close(finished)
+		}()
+		<-fake.entered
+		service.startPairingRefresh(refreshTestID, client, true)
+		close(gate)
+		<-finished
+
+		if code, ok := service.pairingCache.Load(refreshTestID); ok {
+			t.Fatalf("cached %q, want the manual refresh to leave no code", code)
+		}
+		if code, _ := connectForCode(t, service, context.Background()); code != "PUSH-CODE" {
+			t.Fatalf("Connect served %q, want PUSH-CODE", code)
+		}
+		assertPushes(t, fake, false, true)
+	})
+}
+
+func TestPairCodeRefreshCoalescesNoticesForTheSameCode(t *testing.T) {
+	gate := make(chan struct{})
+	service, client, fake := refreshTestService(t, fakePairResult{code: "NEW2-CODE", gate: gate}, fakePairResult{code: "NEW3-CODE"})
+	fake.entered = make(chan struct{}, 2)
+	handler := service.pairCodeRefreshHandler(context.Background(), refreshTestID, client, refreshTestPhone)
+
+	handler(&events.PairCodeRefresh{})
+	<-fake.entered
+	handler(&events.PairCodeRefresh{})
+	close(gate)
+	waitFor(t, "the refreshed code", func() bool { code, _ := service.pairingCache.Load(refreshTestID); return code == "NEW2-CODE" })
+	assertPushes(t, fake, false)
+
+	// A wrong code typed after the new one was delivered refreshes it again.
+	handler(&events.PairCodeRefresh{})
+	waitFor(t, "the second refreshed code", func() bool { code, _ := service.pairingCache.Load(refreshTestID); return code == "NEW3-CODE" })
+	assertPushes(t, fake, false, false)
+}
+
+func TestPairCodeRefreshDoesNotHoldTheConnectionLock(t *testing.T) {
+	gate := make(chan struct{})
+	defer close(gate)
+	service, client, fake := refreshTestService(t, fakePairResult{code: "NEW2-CODE", gate: gate})
+	fake.entered = make(chan struct{}, 1)
+
+	service.pairCodeRefreshHandler(context.Background(), refreshTestID, client, refreshTestPhone)(&events.PairCodeRefresh{})
+	<-fake.entered
+
+	// A connect request whose deadline passes stops waiting for the refresh.
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	returned := make(chan string, 1)
 	go func() {
-		service.refreshPairingCode(context.Background(), id, client, "5511999999999", false)
-		close(refreshed)
+		_, code, _, _ := service.Connect(ctx, refreshTestID, refreshTestPhone)
+		returned <- code
 	}()
-	<-entered
-
-	// A connect request while the refresh is in flight waits for its code.
-	served := make(chan string, 1)
-	go func() { served <- service.ensurePairingCode(context.Background(), id, client, "5511999999999") }()
 	select {
-	case code := <-served:
-		t.Fatalf("connect returned %q before the refresh finished", code)
-	case <-time.After(50 * time.Millisecond):
+	case code := <-returned:
+		if code != "" {
+			t.Fatalf("cancelled Connect served %q", code)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("cancelled Connect still waits for the refresh")
 	}
-	close(release)
-	<-refreshed
 
-	if got := <-served; got != "NEW2-CODE" {
-		t.Fatalf("connect served %q, want NEW2-CODE", got)
+	// Switching to QR tears the attempt down without waiting for the refresh.
+	reset := make(chan struct{})
+	go func() {
+		service.resetIfConnectMethodChanged(context.Background(), refreshTestID, "")
+		close(reset)
+	}()
+	select {
+	case <-reset:
+	case <-time.After(time.Second):
+		t.Fatal("switching the connect method waits for the refresh")
 	}
-	if n := calls.Load(); n != 1 {
-		t.Fatalf("PairPhone called %d times, want 1", n)
+}
+
+func TestPairCodeRefreshResultOfAnEndedAttemptIsDiscarded(t *testing.T) {
+	gate := make(chan struct{})
+	service, client, fake := refreshTestService(t, fakePairResult{code: "NEW2-CODE", gate: gate})
+	fake.entered = make(chan struct{}, 1)
+
+	refresh := service.startPairingRefresh(refreshTestID, client, false)
+	finished := make(chan struct{})
+	go func() {
+		service.runPairingRefresh(context.Background(), refreshTestID, client, refreshTestPhone, refresh)
+		close(finished)
+	}()
+	<-fake.entered
+	// The observer stops, as it does when the attempt is torn down.
+	service.observerRunning.Delete(refreshTestID)
+	service.qrCache.Delete(refreshTestID)
+	service.clearPairingRefresh(refreshTestID, client)
+	close(gate)
+	<-finished
+
+	if code, ok := service.pairingCache.Load(refreshTestID); ok {
+		t.Fatalf("cached %q for an attempt that ended", code)
 	}
+}
+
+func TestPairCodeRefreshIgnoresAttemptsThatEnded(t *testing.T) {
+	tests := map[string]func(*Whatsmiau){
+		"attempt torn down": func(s *Whatsmiau) { s.qrCache.Delete(refreshTestID) },
+		"observer stopped":  func(s *Whatsmiau) { s.observerRunning.Delete(refreshTestID) },
+		"another client":    func(s *Whatsmiau) { s.observerRunning.Store(refreshTestID, &whatsmeow.Client{}) },
+	}
+	for name, end := range tests {
+		t.Run(name, func(t *testing.T) {
+			service, client, fake := refreshTestService(t)
+			end(service)
+
+			deliverRefresh(service, client, false)
+
+			if code, _ := service.pairingCache.Load(refreshTestID); code != "OLD1-CODE" {
+				t.Fatalf("cached code = %q, want it untouched", code)
+			}
+			assertPushes(t, fake)
+		})
+	}
+}
+
+func TestPairCodeRefreshFailureIsRetriedSilently(t *testing.T) {
+	timeout := errors.New("info query timed out")
+
+	t.Run("retry succeeds", func(t *testing.T) {
+		service, client, fake := refreshTestService(t, fakePairResult{err: timeout}, fakePairResult{code: "NEW2-CODE"})
+
+		deliverRefresh(service, client, false)
+		if got := service.pairingFailure(refreshTestID); got != "unavailable" {
+			t.Fatalf("pairingFailure = %q, want unavailable", got)
+		}
+
+		code, pairingError := connectForCode(t, service, context.Background())
+		if code != "NEW2-CODE" || pairingError != "" {
+			t.Fatalf("Connect = %q, %q; want NEW2-CODE without error", code, pairingError)
+		}
+		assertPushes(t, fake, false, false)
+	})
+
+	t.Run("retry fails", func(t *testing.T) {
+		service, client, fake := refreshTestService(t, fakePairResult{err: timeout}, fakePairResult{err: timeout}, fakePairResult{code: "NEW2-CODE"})
+
+		deliverRefresh(service, client, false)
+		code, pairingError := connectForCode(t, service, context.Background())
+		if code != "" || pairingError != "unavailable" {
+			t.Fatalf("Connect = %q, %q; want no code and unavailable", code, pairingError)
+		}
+		// The next request still retries without a notification.
+		if code, _ := connectForCode(t, service, context.Background()); code != "NEW2-CODE" {
+			t.Fatalf("Connect served %q, want NEW2-CODE", code)
+		}
+		assertPushes(t, fake, false, false, false)
+	})
+}
+
+func TestPairCodeRefreshIsNotInheritedByTheNextAttempt(t *testing.T) {
+	service, client, fake := refreshTestService(t, fakePairResult{err: errors.New("info query timed out")}, fakePairResult{code: "FIRST-CODE"})
+	deliverRefresh(service, client, false)
+
+	// The attempt ends and a new one starts with another client.
+	service.clearPairingRefresh(refreshTestID, client)
+	next := newRefreshTestClient()
+	service.clients.Store(refreshTestID, next)
+	service.observerRunning.Store(refreshTestID, next)
+	service.pairingErrorCache.Delete(refreshTestID)
+
+	if code := service.ensurePairingCode(context.Background(), refreshTestID, next, refreshTestPhone); code != "FIRST-CODE" {
+		t.Fatalf("ensurePairingCode = %q, want FIRST-CODE", code)
+	}
+	// The new attempt's first code notifies the phone like any first code.
+	assertPushes(t, fake, false, true)
 }
 
 func TestPairCodeRefreshHandlerOnlyActsOnRefreshEvents(t *testing.T) {
-	const id = "instance"
-	client := &whatsmeow.Client{}
-	service := pairingTestService(id, client)
-	requested := make(chan bool, 2)
-	service.pairPhone = func(_ context.Context, _ *whatsmeow.Client, _ string, push bool) (string, error) {
-		requested <- push
-		return "NEW2-CODE", nil
-	}
-	handler := service.pairCodeRefreshHandler(context.Background(), id, client, "5511999999999")
+	service, client, fake := refreshTestService(t)
+	handler := service.pairCodeRefreshHandler(context.Background(), refreshTestID, client, refreshTestPhone)
 
 	handler(&events.QR{Codes: []string{"qr"}})
 	handler(&events.PairSuccess{})
-	handler(&events.PairCodeRefresh{})
 
-	select {
-	case push := <-requested:
-		if push {
-			t.Fatal("refresh requested a code with push notification")
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("refresh event did not request a new code")
+	if code, _ := service.pairingCache.Load(refreshTestID); code != "OLD1-CODE" {
+		t.Fatalf("cached code = %q, want it untouched", code)
 	}
+	assertPushes(t, fake)
+}
+
+// PairPhone keeps the linking state of its last answer inside the client. An
+// automatic refresh that arrives while a connect request is asking for a code
+// must wait for that call, so the code it publishes is the one the client
+// will verify.
+func TestPairCodeRefreshNeverOverlapsAnotherPairPhoneCall(t *testing.T) {
+	gate := make(chan struct{})
+	service, client, fake := refreshTestService(t, fakePairResult{code: "PUSH-CODE", gate: gate}, fakePairResult{code: "AUTO-CODE"})
+	fake.entered = make(chan struct{}, 2)
+
+	// A manual refresh leaves the next code to a connect request, which asks for it.
+	deliverRefresh(service, client, true)
+	connected := make(chan string, 1)
+	go func() {
+		code, _ := connectForCode(t, service, context.Background())
+		connected <- code
+	}()
+	<-fake.entered
+
+	// The code typed on the phone is rejected again while that call is in flight.
+	service.pairCodeRefreshHandler(context.Background(), refreshTestID, client, refreshTestPhone)(&events.PairCodeRefresh{})
 	select {
-	case <-requested:
-		t.Fatal("a non-refresh event requested a code")
-	case <-time.After(50 * time.Millisecond):
+	case <-fake.entered:
+		t.Fatal("the automatic refresh called PairPhone while another call was in flight")
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	close(gate)
+	<-fake.entered
+	waitFor(t, "the automatic refresh to publish its code", func() bool {
+		code, _ := service.pairingCache.Load(refreshTestID)
+		return code == "AUTO-CODE"
+	})
+	// The connect request's code was replaced by the refresh, so it is not served.
+	if code := <-connected; code != "" {
+		t.Fatalf("Connect served %q, want the replaced code discarded", code)
+	}
+	assertPushes(t, fake, true, false)
+}
+
+func TestPairCodeRefreshWaitForAnotherCallHonoursTheDeadline(t *testing.T) {
+	gate := make(chan struct{})
+	defer close(gate)
+	service, client, fake := refreshTestService(t, fakePairResult{code: "AUTO-CODE", gate: gate})
+	fake.entered = make(chan struct{}, 2)
+	automatic := service.startPairingRefresh(refreshTestID, client, false)
+	go service.runPairingRefresh(context.Background(), refreshTestID, client, refreshTestPhone, automatic)
+	<-fake.entered
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	if _, err := service.requestPairingCode(ctx, refreshTestID, client, refreshTestPhone, true); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("requestPairingCode err = %v, want the deadline", err)
+	}
+	if len(fake.calls()) != 1 {
+		t.Fatalf("PairPhone calls = %v, want only the one in flight", fake.calls())
+	}
+}
+
+// Teardown paths outside the observer remove its entry, so the observer's own
+// cleanup no longer runs: they must drop the refresh and the client it holds.
+func TestPairCodeRefreshIsDroppedByEveryTeardown(t *testing.T) {
+	pending := func(service *Whatsmiau) bool {
+		service.pairingRefreshMu.Lock()
+		defer service.pairingRefreshMu.Unlock()
+		return service.pairingRefreshes[refreshTestID] != nil
+	}
+	for name, teardown := range map[string]func(*Whatsmiau){
+		"connect method change": func(service *Whatsmiau) {
+			service.resetIfConnectMethodChanged(context.Background(), refreshTestID, "")
+		},
+		"instance runtime state": func(service *Whatsmiau) { service.clearInstanceRuntimeState(refreshTestID) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			service, client, _ := refreshTestService(t)
+			service.instanceCache = xsync.NewMap[string, models.Instance]()
+			service.startPairingRefresh(refreshTestID, client, true)
+			if !pending(service) {
+				t.Fatal("setup: no pending refresh")
+			}
+			teardown(service)
+			if pending(service) {
+				t.Fatal("the refresh, and the client it references, outlived the attempt")
+			}
+		})
 	}
 }
