@@ -22,6 +22,7 @@ import (
 	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/store/sqlstore"
 	"go.mau.fi/whatsmeow/types"
+	"go.mau.fi/whatsmeow/types/events"
 	waLog "go.mau.fi/whatsmeow/util/log"
 	"go.uber.org/zap"
 	"golang.org/x/net/context"
@@ -50,6 +51,9 @@ type Whatsmiau struct {
 	handlerSemaphore   chan struct{}
 	pendingSyncs       *xsync.Map[string, *pendingSyncWaiter]
 	syncLocks          *xsync.Map[string, *sync.Mutex]
+
+	// pairPhone replaces client.PairPhone in tests; nil uses the real client.
+	pairPhone func(ctx context.Context, client *whatsmeow.Client, phone string, showPushNotification bool) (string, error)
 
 	// undecryptableSeen keeps messages.undecryptable to one webhook per message (the zero value works).
 	undecryptableSeen undecryptableDedupe
@@ -333,7 +337,7 @@ func (s *Whatsmiau) ensurePairingCode(ctx context.Context, id string, client *wh
 		return pc
 	}
 
-	code, err := client.PairPhone(ctx, phoneNumber, true, whatsmeow.PairClientChrome, "Chrome (Linux)")
+	code, err := s.requestPairingCode(ctx, client, phoneNumber, true)
 	if !s.attemptAlive(id) {
 		zap.L().Debug("discarding pairing result for a torn down attempt", zap.String("id", id))
 		return ""
@@ -346,6 +350,61 @@ func (s *Whatsmiau) ensurePairingCode(ctx context.Context, id string, client *wh
 	s.pairingErrorCache.Delete(id)
 	s.pairingCache.Store(id, code)
 	return code
+}
+
+func (s *Whatsmiau) requestPairingCode(ctx context.Context, client *whatsmeow.Client, phoneNumber string, showPushNotification bool) (string, error) {
+	if s.pairPhone != nil {
+		return s.pairPhone(ctx, client, phoneNumber, showPushNotification)
+	}
+	return client.PairPhone(ctx, phoneNumber, showPushNotification, whatsmeow.PairClientChrome, "Chrome (Linux)")
+}
+
+func (s *Whatsmiau) pairCodeRefreshHandler(ctx context.Context, id string, client *whatsmeow.Client, phoneNumber string) whatsmeow.EventHandler {
+	return func(evt any) {
+		refresh, ok := evt.(*events.PairCodeRefresh)
+		if !ok {
+			return
+		}
+		// PairPhone waits for an IQ response: don't hold whatsmeow's handler lock meanwhile.
+		go s.refreshPairingCode(ctx, id, client, phoneNumber, refresh.ForceManualRefresh)
+	}
+}
+
+func (s *Whatsmiau) refreshPairingCode(ctx context.Context, id string, client *whatsmeow.Client, phoneNumber string, force bool) {
+	lock, _ := s.lockConnection.LoadOrStore(id, &sync.Mutex{})
+	lock.Lock()
+	defer lock.Unlock()
+
+	if !s.pairingAttemptOwnedBy(id, client) {
+		zap.L().Debug("ignoring pairing code refresh for a torn down attempt", zap.String("id", id))
+		return
+	}
+
+	s.pairingCache.Delete(id)
+	s.pairingErrorCache.Delete(id)
+	if force {
+		zap.L().Info("pairing code refresh left to the next connect request", zap.String("id", id))
+		return
+	}
+
+	code, err := s.requestPairingCode(ctx, client, phoneNumber, false)
+	if !s.pairingAttemptOwnedBy(id, client) {
+		zap.L().Debug("discarding refreshed pairing code for a torn down attempt", zap.String("id", id))
+		return
+	}
+	if err != nil {
+		zap.L().Error("failed to refresh pairing code", zap.String("id", id), zap.Error(err))
+		s.pairingErrorCache.Store(id, publicPairingError(err))
+		return
+	}
+	s.pairingCache.Store(id, code)
+	zap.L().Info("pairing code refreshed", zap.String("id", id))
+}
+
+// pairingAttemptOwnedBy reports whether client is still the one pairing id.
+func (s *Whatsmiau) pairingAttemptOwnedBy(id string, client *whatsmeow.Client) bool {
+	current, ok := s.observerRunning.Load(id)
+	return ok && current == client && s.attemptAlive(id)
 }
 
 func (s *Whatsmiau) attemptAlive(id string) bool {
@@ -487,6 +546,10 @@ func (s *Whatsmiau) observeConnection(client *whatsmeow.Client, id string, phone
 
 	if instanceFound := s.getInstance(id); instanceFound != nil {
 		configProxy(client, instanceFound.ID, instanceFound.InstanceProxy)
+	}
+	if phoneNumber != "" {
+		refreshHandler := client.AddEventHandler(s.pairCodeRefreshHandler(ctx, id, client, phoneNumber))
+		defer client.RemoveEventHandler(refreshHandler)
 	}
 	if err := client.Connect(); err != nil {
 		zap.L().Error("failed to connect connected device", zap.Error(err))
