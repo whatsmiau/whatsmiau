@@ -53,8 +53,8 @@ type Whatsmiau struct {
 	syncLocks          *xsync.Map[string, *sync.Mutex]
 
 	pairingRefreshes map[string]*pairingRefresh
+	pairingFlights   map[string]*pairingFlight
 	pairingRefreshMu sync.Mutex
-	pairPhoneSlots *xsync.Map[string, chan struct{}]
 
 	// pairPhone replaces client.PairPhone in tests; nil uses the real client.
 	pairPhone func(ctx context.Context, client *whatsmeow.Client, phone string, showPushNotification bool) (string, error)
@@ -210,7 +210,6 @@ func LoadMiau(ctx context.Context, container *sqlstore.Container) {
 		instanceCache:      xsync.NewMap[string, models.Instance](),
 		observerRunning:    xsync.NewMap[string, *whatsmeow.Client](),
 		lockConnection:     xsync.NewMap[string, *sync.Mutex](),
-		pairPhoneSlots:     xsync.NewMap[string, chan struct{}](),
 		connectPhoneNumber: xsync.NewMap[string, string](),
 		emitter:            make(chan emitter, env.Env.EmitterBufferSize),
 		httpClient:         newMediaHTTPClient(),
@@ -332,73 +331,96 @@ func (s *Whatsmiau) resetIfConnectMethodChanged(ctx context.Context, id, phoneNu
 
 // ensurePairingCode returns the cached pairing code, or requests a fresh one
 // from WhatsApp and stores it. Safe to call concurrently with the observer
-// goroutine — the per-instance lock plus the cache double-check prevent
-// duplicate PairPhone RPCs. While a code rejected on the phone is being
-// replaced, it waits for the replacement instead of requesting another one.
+// goroutine and with a refresh: one PairPhone call is in flight per attempt
+// at a time, and the others wait for its code with their own context.
 func (s *Whatsmiau) ensurePairingCode(ctx context.Context, id string, client *whatsmeow.Client, phoneNumber string) string {
-	lock, _ := s.lockConnection.LoadOrStore(id, &sync.Mutex{})
-	var refresh *pairingRefresh
-	for {
-		if done := s.runningPairingRefresh(id, client); done != nil {
-			select {
-			case <-done:
-			case <-ctx.Done():
-				return ""
-			}
-		}
-		lock.Lock()
-		// Read the code and the refresh together: a refresh publishes both at once.
-		s.pairingRefreshMu.Lock()
-		if pc, ok := s.pairingCache.Load(id); ok && pc != "" {
-			s.pairingRefreshMu.Unlock()
-			lock.Unlock()
-			return pc
-		}
-		refresh = s.pairingRefreshFor(id, client)
-		running := refresh != nil && refresh.running
-		s.pairingRefreshMu.Unlock()
-		if !running {
-			break
-		}
-		lock.Unlock()
-	}
-	defer lock.Unlock()
-
-	showPushNotification := refresh == nil || refresh.manual
-	code, err := s.requestPairingCode(ctx, id, client, phoneNumber, showPushNotification)
-
-	s.pairingRefreshMu.Lock()
-	defer s.pairingRefreshMu.Unlock()
-	if !s.attemptAlive(id) {
-		zap.L().Debug("discarding pairing result for a torn down attempt", zap.String("id", id))
-		return ""
-	}
-	if s.pairingRefreshFor(id, client) != refresh {
-		zap.L().Debug("discarding pairing code rejected on the phone meanwhile", zap.String("id", id))
-		return ""
-	}
-	if err != nil {
-		zap.L().Error("failed to request pairing code", zap.String("id", id), zap.Error(err))
-		s.pairingErrorCache.Store(id, publicPairingError(err))
-		return ""
-	}
-	if refresh != nil {
-		delete(s.pairingRefreshes, id)
-	}
-	s.pairingErrorCache.Delete(id)
-	s.pairingCache.Store(id, code)
+	code, _ := s.obtainPairingCode(ctx, id, client, phoneNumber, nil)
 	return code
 }
 
-func (s *Whatsmiau) requestPairingCode(ctx context.Context, id string, client *whatsmeow.Client, phoneNumber string, showPushNotification bool) (string, error) {
-	slot, _ := s.pairPhoneSlots.LoadOrCompute(id, func() (chan struct{}, bool) { return make(chan struct{}, 1), false })
-	select {
-	case slot <- struct{}{}:
-	case <-ctx.Done():
-		return "", ctx.Err()
+// obtainPairingCode serves the cached code or requests one. A connect request
+// passes a nil refresh and keeps trying while its attempt lives; an automatic
+// refresh passes itself and gives up once it is no longer the attempt's
+// latest refresh. It reports whether it called PairPhone.
+func (s *Whatsmiau) obtainPairingCode(ctx context.Context, id string, client *whatsmeow.Client, phoneNumber string, automatic *pairingRefresh) (string, bool) {
+	requested := false
+	unlock := func() {
+		if automatic != nil {
+			automatic.scheduled = false
+		}
+		s.pairingRefreshMu.Unlock()
 	}
-	defer func() { <-slot }()
+	for {
+		s.pairingRefreshMu.Lock()
+		if !s.pairingAttemptOwnedBy(id, client) {
+			unlock()
+			zap.L().Debug("not requesting a pairing code for a torn down attempt", zap.String("id", id))
+			return "", requested
+		}
+		refresh := s.pairingRefreshFor(id, client)
+		if automatic != nil && refresh != automatic {
+			unlock()
+			return "", requested
+		}
+		if pc, ok := s.pairingCache.Load(id); ok && pc != "" {
+			unlock()
+			return pc, requested
+		}
+		if flight := s.pairingFlights[id]; flight != nil && flight.client == client {
+			s.pairingRefreshMu.Unlock()
+			select {
+			case <-flight.done:
+				continue
+			case <-ctx.Done():
+				s.pairingRefreshMu.Lock()
+				unlock()
+				return "", requested
+			}
+		}
+		flight := &pairingFlight{client: client, done: make(chan struct{})}
+		if s.pairingFlights == nil {
+			s.pairingFlights = map[string]*pairingFlight{}
+		}
+		s.pairingFlights[id] = flight
+		s.pairingRefreshMu.Unlock()
 
+		showPushNotification := refresh == nil || refresh.manual
+		code, err := s.requestPairingCode(ctx, client, phoneNumber, showPushNotification)
+		requested = true
+
+		s.pairingRefreshMu.Lock()
+		if s.pairingFlights[id] == flight {
+			delete(s.pairingFlights, id)
+		}
+		close(flight.done)
+		owned := s.pairingAttemptOwnedBy(id, client)
+		if !owned || s.pairingRefreshFor(id, client) != refresh {
+			// The code was rejected on the phone meanwhile, or the attempt ended.
+			zap.L().Debug("discarding a pairing code requested before a change", zap.String("id", id))
+			if owned && automatic == nil {
+				s.pairingRefreshMu.Unlock()
+				continue
+			}
+			unlock()
+			return "", requested
+		}
+		if err != nil {
+			s.pairingErrorCache.Store(id, publicPairingError(err))
+			unlock()
+			zap.L().Error("failed to request pairing code", zap.String("id", id), zap.Bool("refresh", refresh != nil), zap.Error(err))
+			return "", requested
+		}
+		if refresh != nil {
+			delete(s.pairingRefreshes, id)
+		}
+		s.pairingErrorCache.Delete(id)
+		s.pairingCache.Store(id, code)
+		unlock()
+		return code, requested
+	}
+}
+
+func (s *Whatsmiau) requestPairingCode(ctx context.Context, client *whatsmeow.Client, phoneNumber string, showPushNotification bool) (string, error) {
 	if s.pairPhone != nil {
 		return s.pairPhone(ctx, client, phoneNumber, showPushNotification)
 	}
@@ -408,10 +430,19 @@ func (s *Whatsmiau) requestPairingCode(ctx context.Context, id string, client *w
 type pairingRefresh struct {
 	client *whatsmeow.Client
 	manual bool
-	running bool
-	done    chan struct{}
+	// scheduled is set while the automatic refresh's goroutine runs.
+	scheduled bool
 }
 
+// pairingFlight is a PairPhone call in flight for one pairing attempt; done
+// is closed when it ends.
+type pairingFlight struct {
+	client *whatsmeow.Client
+	done   chan struct{}
+}
+
+// pairingRefreshFor returns the refresh of client's attempt. The caller holds
+// pairingRefreshMu.
 func (s *Whatsmiau) pairingRefreshFor(id string, client *whatsmeow.Client) *pairingRefresh {
 	if refresh := s.pairingRefreshes[id]; refresh != nil && refresh.client == client {
 		return refresh
@@ -419,15 +450,8 @@ func (s *Whatsmiau) pairingRefreshFor(id string, client *whatsmeow.Client) *pair
 	return nil
 }
 
-func (s *Whatsmiau) runningPairingRefresh(id string, client *whatsmeow.Client) <-chan struct{} {
-	s.pairingRefreshMu.Lock()
-	defer s.pairingRefreshMu.Unlock()
-	if refresh := s.pairingRefreshFor(id, client); refresh != nil && refresh.running {
-		return refresh.done
-	}
-	return nil
-}
-
+// clearPairingRefresh forgets client's refresh when its attempt ends, so a new
+// attempt does not inherit it.
 func (s *Whatsmiau) clearPairingRefresh(id string, client *whatsmeow.Client) {
 	s.pairingRefreshMu.Lock()
 	defer s.pairingRefreshMu.Unlock()
@@ -463,17 +487,13 @@ func (s *Whatsmiau) startPairingRefresh(id string, client *whatsmeow.Client, man
 		zap.L().Debug("ignoring pairing code refresh for a torn down attempt", zap.String("id", id))
 		return nil
 	}
-	if current := s.pairingRefreshFor(id, client); !manual && current != nil && current.running {
+	if current := s.pairingRefreshFor(id, client); !manual && current != nil && current.scheduled {
 		return nil
 	}
 
 	s.pairingCache.Delete(id)
 	s.pairingErrorCache.Delete(id)
-	refresh := &pairingRefresh{client: client, manual: manual}
-	if !manual {
-		refresh.running = true
-		refresh.done = make(chan struct{})
-	}
+	refresh := &pairingRefresh{client: client, manual: manual, scheduled: !manual}
 	if s.pairingRefreshes == nil {
 		s.pairingRefreshes = map[string]*pairingRefresh{}
 	}
@@ -485,26 +505,13 @@ func (s *Whatsmiau) startPairingRefresh(id string, client *whatsmeow.Client, man
 	return refresh
 }
 
+// runPairingRefresh requests the code of an automatic refresh, unless the
+// attempt ended or another PairCodeRefresh replaced it before or meanwhile.
+// A failure is reported, and the next connect request retries silently.
 func (s *Whatsmiau) runPairingRefresh(ctx context.Context, id string, client *whatsmeow.Client, phoneNumber string, refresh *pairingRefresh) {
-	code, err := s.requestPairingCode(ctx, id, client, phoneNumber, false)
-
-	s.pairingRefreshMu.Lock()
-	defer s.pairingRefreshMu.Unlock()
-	refresh.running = false
-	close(refresh.done)
-
-	if s.pairingRefreshes[id] != refresh || !s.pairingAttemptOwnedBy(id, client) {
-		zap.L().Debug("discarding refreshed pairing code", zap.String("id", id))
-		return
+	if code, requested := s.obtainPairingCode(ctx, id, client, phoneNumber, refresh); code != "" && requested {
+		zap.L().Info("pairing code refreshed", zap.String("id", id))
 	}
-	if err != nil {
-		zap.L().Error("failed to refresh pairing code", zap.String("id", id), zap.Error(err))
-		s.pairingErrorCache.Store(id, publicPairingError(err))
-		return
-	}
-	delete(s.pairingRefreshes, id)
-	s.pairingCache.Store(id, code)
-	zap.L().Info("pairing code refreshed", zap.String("id", id))
 }
 
 // pairingAttemptOwnedBy reports whether client is still the one pairing id.

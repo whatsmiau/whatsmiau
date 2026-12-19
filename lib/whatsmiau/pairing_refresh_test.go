@@ -86,7 +86,6 @@ func refreshTestService(t *testing.T, results ...fakePairResult) (*Whatsmiau, *w
 		pairingErrorCache:  xsync.NewMap[string, string](),
 		observerRunning:    xsync.NewMap[string, *whatsmeow.Client](),
 		lockConnection:     xsync.NewMap[string, *sync.Mutex](),
-		pairPhoneSlots:     xsync.NewMap[string, chan struct{}](),
 		connectPhoneNumber: xsync.NewMap[string, string](),
 		pairPhone:          fake.call,
 	}
@@ -180,7 +179,7 @@ func TestPairCodeRefreshDropsTheRejectedCodeBeforeTheHandlerReturns(t *testing.T
 
 func TestPairCodeRefreshManualAfterAutomaticWins(t *testing.T) {
 	t.Run("before the automatic request runs", func(t *testing.T) {
-		service, client, fake := refreshTestService(t, fakePairResult{code: "AUTO-CODE"}, fakePairResult{code: "PUSH-CODE"})
+		service, client, fake := refreshTestService(t, fakePairResult{code: "PUSH-CODE"})
 
 		automatic := service.startPairingRefresh(refreshTestID, client, false)
 		if service.startPairingRefresh(refreshTestID, client, true) != nil {
@@ -194,7 +193,8 @@ func TestPairCodeRefreshManualAfterAutomaticWins(t *testing.T) {
 		if code, _ := connectForCode(t, service, context.Background()); code != "PUSH-CODE" {
 			t.Fatalf("Connect served %q, want PUSH-CODE", code)
 		}
-		assertPushes(t, fake, false, true)
+		// The replaced automatic refresh requests nothing.
+		assertPushes(t, fake, true)
 	})
 
 	t.Run("while the automatic request is in flight", func(t *testing.T) {
@@ -404,7 +404,7 @@ func TestPairCodeRefreshNeverOverlapsAnotherPairPhoneCall(t *testing.T) {
 	deliverRefresh(service, client, true)
 	connected := make(chan string, 1)
 	go func() {
-		code, _ := connectForCode(t, service, context.Background())
+		_, code, _, _ := service.Connect(context.Background(), refreshTestID, refreshTestPhone)
 		connected <- code
 	}()
 	<-fake.entered
@@ -423,29 +423,62 @@ func TestPairCodeRefreshNeverOverlapsAnotherPairPhoneCall(t *testing.T) {
 		code, _ := service.pairingCache.Load(refreshTestID)
 		return code == "AUTO-CODE"
 	})
-	// The connect request's code was replaced by the refresh, so it is not served.
-	if code := <-connected; code != "" {
-		t.Fatalf("Connect served %q, want the replaced code discarded", code)
+	// The connect request's code was rejected meanwhile: it serves the refreshed one.
+	if code := <-connected; code != "AUTO-CODE" {
+		t.Fatalf("Connect served %q, want AUTO-CODE", code)
 	}
 	assertPushes(t, fake, true, false)
 }
 
-func TestPairCodeRefreshWaitForAnotherCallHonoursTheDeadline(t *testing.T) {
+func TestPairCodeRequestWaitHonoursTheDeadline(t *testing.T) {
 	gate := make(chan struct{})
 	defer close(gate)
-	service, client, fake := refreshTestService(t, fakePairResult{code: "AUTO-CODE", gate: gate})
+	service, client, fake := refreshTestService(t, fakePairResult{code: "PUSH-CODE", gate: gate})
 	fake.entered = make(chan struct{}, 2)
-	automatic := service.startPairingRefresh(refreshTestID, client, false)
-	go service.runPairingRefresh(context.Background(), refreshTestID, client, refreshTestPhone, automatic)
+
+	// A manual refresh: the first connect request asks for the code and is held.
+	deliverRefresh(service, client, true)
+	go service.Connect(context.Background(), refreshTestID, refreshTestPhone)
 	<-fake.entered
 
+	// A second connect request stops waiting at its own deadline.
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
-	if _, err := service.requestPairingCode(ctx, refreshTestID, client, refreshTestPhone, true); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("requestPairingCode err = %v, want the deadline", err)
+	returned := make(chan string, 1)
+	go func() {
+		_, code, _, _ := service.Connect(ctx, refreshTestID, refreshTestPhone)
+		returned <- code
+	}()
+	select {
+	case code := <-returned:
+		if code != "" {
+			t.Fatalf("cancelled Connect served %q", code)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("a connect request waiting for the manual code ignores its deadline")
 	}
-	if len(fake.calls()) != 1 {
-		t.Fatalf("PairPhone calls = %v, want only the one in flight", fake.calls())
+	assertPushes(t, fake, true)
+}
+
+func TestPairCodeRefreshScheduledBeforeATeardownRequestsNothing(t *testing.T) {
+	for name, teardown := range map[string]func(*Whatsmiau){
+		"logout":                func(service *Whatsmiau) { service.clearInstanceRuntimeState(refreshTestID) },
+		"connect method change": func(service *Whatsmiau) { service.resetIfConnectMethodChanged(context.Background(), refreshTestID, "") },
+		"refresh forgotten":     func(service *Whatsmiau) { service.forgetPairingRefresh(refreshTestID) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			service, client, fake := refreshTestService(t)
+			service.instanceCache = xsync.NewMap[string, models.Instance]()
+
+			refresh := service.startPairingRefresh(refreshTestID, client, false)
+			teardown(service)
+			service.runPairingRefresh(context.Background(), refreshTestID, client, refreshTestPhone, refresh)
+
+			assertPushes(t, fake)
+			if code, ok := service.pairingCache.Load(refreshTestID); ok {
+				t.Fatalf("cached %q after the attempt ended", code)
+			}
+		})
 	}
 }
 
