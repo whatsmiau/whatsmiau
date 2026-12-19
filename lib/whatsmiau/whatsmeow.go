@@ -339,11 +339,14 @@ func (s *Whatsmiau) ensurePairingCode(ctx context.Context, id string, client *wh
 }
 
 // obtainPairingCode serves the cached code or requests one. A connect request
-// passes a nil refresh and keeps trying while its attempt lives; an automatic
-// refresh passes itself and gives up once it is no longer the attempt's
-// latest refresh. It reports whether it called PairPhone.
+// passes a nil refresh and keeps trying while its attempt lives, unless a
+// manual refresh arrives meanwhile: that one is left to the next request. An
+// automatic refresh passes itself and gives up once it is no longer the
+// attempt's latest refresh. It reports whether it called PairPhone.
 func (s *Whatsmiau) obtainPairingCode(ctx context.Context, id string, client *whatsmeow.Client, phoneNumber string, automatic *pairingRefresh) (string, bool) {
 	requested := false
+	var initial *pairingRefresh
+	first := true
 	unlock := func() {
 		if automatic != nil {
 			automatic.scheduled = false
@@ -360,6 +363,13 @@ func (s *Whatsmiau) obtainPairingCode(ctx context.Context, id string, client *wh
 		refresh := s.pairingRefreshFor(id, client)
 		if automatic != nil && refresh != automatic {
 			unlock()
+			return "", requested
+		}
+		if first {
+			initial, first = refresh, false
+		} else if automatic == nil && refresh != nil && refresh != initial && refresh.manual {
+			unlock()
+			zap.L().Debug("leaving a manual pairing code refresh to the next connect request", zap.String("id", id))
 			return "", requested
 		}
 		if pc, ok := s.pairingCache.Load(id); ok && pc != "" {
@@ -460,10 +470,16 @@ func (s *Whatsmiau) clearPairingRefresh(id string, client *whatsmeow.Client) {
 	}
 }
 
+// forgetPairingRefresh drops id's refresh and pairing result on a teardown.
+// Call it after removing the observer and the QR code: a request that checked
+// the attempt before that may have published its result since, and the next
+// attempt would serve it.
 func (s *Whatsmiau) forgetPairingRefresh(id string) {
 	s.pairingRefreshMu.Lock()
 	defer s.pairingRefreshMu.Unlock()
 	delete(s.pairingRefreshes, id)
+	s.pairingCache.Delete(id)
+	s.pairingErrorCache.Delete(id)
 }
 
 func (s *Whatsmiau) pairCodeRefreshHandler(ctx context.Context, id string, client *whatsmeow.Client, phoneNumber string) whatsmeow.EventHandler {

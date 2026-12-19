@@ -430,6 +430,77 @@ func TestPairCodeRefreshNeverOverlapsAnotherPairPhoneCall(t *testing.T) {
 	assertPushes(t, fake, true, false)
 }
 
+// A manual refresh asks for a new user request: connect requests that started
+// before it must not consume it, whether they hold the PairPhone call or wait
+// for it.
+func TestPairCodeManualRefreshIsLeftToALaterConnect(t *testing.T) {
+	for name, firstManual := range map[string]bool{"after a manual refresh": true, "during a first code": false} {
+		for _, waiting := range []bool{false, true} {
+			t.Run(name+map[bool]string{false: "", true: " with a waiting request"}[waiting], func(t *testing.T) {
+				gate := make(chan struct{})
+				service, client, fake := refreshTestService(t, fakePairResult{code: "PUSH-CODE", gate: gate}, fakePairResult{code: "NEXT-PUSH"})
+				fake.entered = make(chan struct{}, 4)
+				if firstManual {
+					deliverRefresh(service, client, true)
+				} else {
+					service.pairingCache.Delete(refreshTestID)
+				}
+
+				served := make(chan string, 2)
+				connect := func(ctx context.Context) {
+					_, code, _, _ := service.Connect(ctx, refreshTestID, refreshTestPhone)
+					served <- code
+				}
+				go connect(context.Background())
+				<-fake.entered
+				requests := 1
+				if waiting {
+					ctx := &doneSignalContext{Context: context.Background(), waiting: make(chan struct{})}
+					go connect(ctx)
+					// The request reads Done only once it waits for the flight.
+					select {
+					case <-ctx.waiting:
+					case <-time.After(2 * time.Second):
+						t.Fatal("the second connect request never waited for the call in flight")
+					}
+					requests++
+				}
+
+				deliverRefresh(service, client, true)
+				close(gate)
+				for range requests {
+					select {
+					case code := <-served:
+						if code != "" {
+							t.Fatalf("a connect request older than the manual refresh served %q", code)
+						}
+					case <-time.After(2 * time.Second):
+						t.Fatal("a connect request did not return")
+					}
+				}
+				assertPushes(t, fake, true)
+
+				if code, _ := connectForCode(t, service, context.Background()); code != "NEXT-PUSH" {
+					t.Fatalf("the next Connect served %q, want NEXT-PUSH", code)
+				}
+				assertPushes(t, fake, true, true)
+			})
+		}
+	}
+}
+
+// doneSignalContext closes waiting the first time Done is read.
+type doneSignalContext struct {
+	context.Context
+	once    sync.Once
+	waiting chan struct{}
+}
+
+func (c *doneSignalContext) Done() <-chan struct{} {
+	c.once.Do(func() { close(c.waiting) })
+	return c.Context.Done()
+}
+
 func TestPairCodeRequestWaitHonoursTheDeadline(t *testing.T) {
 	gate := make(chan struct{})
 	defer close(gate)
@@ -477,6 +548,58 @@ func TestPairCodeRefreshScheduledBeforeATeardownRequestsNothing(t *testing.T) {
 			assertPushes(t, fake)
 			if code, ok := service.pairingCache.Load(refreshTestID); ok {
 				t.Fatalf("cached %q after the attempt ended", code)
+			}
+		})
+	}
+}
+
+// A request checks its attempt and publishes the result under
+// pairingRefreshMu. A teardown that runs in between must not leave that result
+// for the next attempt, which would serve a dead code.
+func TestPairCodePublishedDuringATeardownIsNotLeftBehind(t *testing.T) {
+	for name, teardown := range map[string]func(*Whatsmiau){
+		"connect method change": func(service *Whatsmiau) {
+			service.resetIfConnectMethodChanged(context.Background(), refreshTestID, "")
+		},
+		"instance runtime state": func(service *Whatsmiau) { service.clearInstanceRuntimeState(refreshTestID) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			service, client, _ := refreshTestService(t)
+			service.instanceCache = xsync.NewMap[string, models.Instance]()
+
+			// The request found its attempt alive and is about to publish.
+			service.pairingRefreshMu.Lock()
+			if !service.pairingAttemptOwnedBy(refreshTestID, client) {
+				service.pairingRefreshMu.Unlock()
+				t.Fatal("setup: the attempt is not alive")
+			}
+			finished := make(chan struct{})
+			go func() {
+				teardown(service)
+				close(finished)
+			}()
+			// The observer is the last entry removed before the mutex is needed.
+			deadline := time.Now().Add(2 * time.Second)
+			for {
+				if _, running := service.observerRunning.Load(refreshTestID); !running {
+					break
+				}
+				if time.Now().After(deadline) {
+					service.pairingRefreshMu.Unlock()
+					t.Fatal("the teardown did not remove the observer")
+				}
+				time.Sleep(time.Millisecond)
+			}
+			service.pairingCache.Store(refreshTestID, "DEAD-CODE")
+			service.pairingErrorCache.Store(refreshTestID, "unavailable")
+			service.pairingRefreshMu.Unlock()
+			<-finished
+
+			if code, ok := service.pairingCache.Load(refreshTestID); ok {
+				t.Fatalf("code %q outlived its attempt", code)
+			}
+			if reason, ok := service.pairingErrorCache.Load(refreshTestID); ok {
+				t.Fatalf("error %q outlived its attempt", reason)
 			}
 		})
 	}
