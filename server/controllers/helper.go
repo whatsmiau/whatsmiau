@@ -82,12 +82,12 @@ func parseGroupJID(input string) (*types.JID, error) {
 
 func parseProxyURL(proxyURL string) (*models.InstanceProxy, error) {
 	if !strings.Contains(proxyURL, "://") {
-		return nil, fmt.Errorf("invalid proxy url, missing scheme: %s", proxyURL)
+		return nil, errors.New("invalid proxy url, missing scheme")
 	}
 
 	u, err := url.Parse(proxyURL)
 	if err != nil {
-		return nil, fmt.Errorf("failed to parse proxy url: %w", err)
+		return nil, fmt.Errorf("failed to parse proxy url: %s", whatsmiau.ProxyURLErrorReason(err))
 	}
 
 	var username, password string
@@ -113,7 +113,7 @@ func parseProxyURL(proxyURL string) (*models.InstanceProxy, error) {
 func splitHostPort(h string) (string, string, error) {
 	parts := strings.Split(h, ":")
 	if len(parts) != 2 {
-		return "", "", fmt.Errorf("expected host:port, got %s", h)
+		return "", "", errors.New("expected host:port")
 	}
 	return parts[0], parts[1], nil
 }
