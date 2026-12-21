@@ -1,6 +1,7 @@
 package controllers
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -9,12 +10,15 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/alicebob/miniredis/v2"
+	"github.com/go-redis/redis/v8"
 	"github.com/labstack/echo/v4"
 	"github.com/puzpuzpuz/xsync/v4"
 	"github.com/verbeux-ai/whatsmiau/env"
 	"github.com/verbeux-ai/whatsmiau/interfaces"
 	"github.com/verbeux-ai/whatsmiau/lib/whatsmiau"
 	"github.com/verbeux-ai/whatsmiau/models"
+	"github.com/verbeux-ai/whatsmiau/repositories/instances"
 	"github.com/verbeux-ai/whatsmiau/server/dto"
 	"github.com/verbeux-ai/whatsmiau/server/middleware"
 	goWhatsmeow "go.mau.fi/whatsmeow"
@@ -380,5 +384,113 @@ func TestListInstancesDoesNotEchoProxyPassword(t *testing.T) {
 	assertProxyPasswordHidden(t, rec, http.StatusOK)
 	if got := repo.byID["inst"].ProxyPassword; got != proxyTestSecret {
 		t.Fatalf("proxy password must still be stored: %q", got)
+	}
+}
+
+func newRedisInstanceRepo(t *testing.T) interfaces.InstanceRepository {
+	t.Helper()
+	server := miniredis.RunT(t)
+	client := redis.NewClient(&redis.Options{Addr: server.Addr()})
+	t.Cleanup(func() { _ = client.Close() })
+	repo := instances.NewRedis(client)
+	stored := proxiedInstance()
+	if err := repo.Create(context.Background(), &stored); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	return repo
+}
+
+func storedProxy(t *testing.T, repo interfaces.InstanceRepository) models.Instance {
+	t.Helper()
+	found, err := repo.List(context.Background(), "inst")
+	if err != nil || len(found) != 1 {
+		t.Fatalf("list: %v (%d records)", err, len(found))
+	}
+	return found[0]
+}
+
+func TestUpdateInstanceKeepsProxyPasswordWhenResponseIsSentBack(t *testing.T) {
+	repo := newRedisInstanceRepo(t)
+	list := serveInstanceList(t, repo)
+	var listed []map[string]any
+	if err := json.Unmarshal(list.Body.Bytes(), &listed); err != nil || len(listed) != 1 {
+		t.Fatalf("list body: %v (%s)", err, list.Body.String())
+	}
+	listed[0]["groupsIgnore"] = true
+	body, _ := json.Marshal(listed[0])
+
+	rec := serveInstanceUpdate(t, repo, string(body))
+
+	assertProxyPasswordHidden(t, rec, http.StatusCreated)
+	stored := storedProxy(t, repo)
+	if stored.ProxyPassword != proxyTestSecret {
+		t.Fatalf("sending back a response must keep the stored password, got %q", stored.ProxyPassword)
+	}
+	if stored.GroupsIgnore == nil || !*stored.GroupsIgnore {
+		t.Fatalf("groupsIgnore was not updated: %v", stored.GroupsIgnore)
+	}
+}
+
+func TestUpdateInstanceProxyPasswordRules(t *testing.T) {
+	cases := []struct {
+		name string
+		body string
+		want models.InstanceProxy
+	}{
+		{
+			name: "omitted password on the same proxy keeps it",
+			body: `{"proxyHost":"proxy.example","proxyPort":"4443","proxyProtocol":"http","proxyUsername":"route-id"}`,
+			want: proxiedInstance().InstanceProxy,
+		},
+		{
+			name: "explicit empty password removes it",
+			body: `{"proxyHost":"proxy.example","proxyPort":"4443","proxyProtocol":"http","proxyUsername":"route-id","proxyPassword":""}`,
+			want: models.InstanceProxy{ProxyHost: "proxy.example", ProxyPort: "4443", ProxyProtocol: "http", ProxyUsername: "route-id"},
+		},
+		{
+			name: "new password replaces it",
+			body: `{"proxyHost":"proxy.example","proxyPort":"4443","proxyProtocol":"http","proxyUsername":"route-id","proxyPassword":"rotated"}`,
+			want: models.InstanceProxy{ProxyHost: "proxy.example", ProxyPort: "4443", ProxyProtocol: "http", ProxyUsername: "route-id", ProxyPassword: "rotated"},
+		},
+		{
+			name: "other host does not inherit it",
+			body: `{"proxyHost":"other.example","proxyPort":"4443","proxyProtocol":"http","proxyUsername":"route-id"}`,
+			want: models.InstanceProxy{ProxyHost: "other.example", ProxyPort: "4443", ProxyProtocol: "http", ProxyUsername: "route-id"},
+		},
+		{
+			name: "other port does not inherit it",
+			body: `{"proxyHost":"proxy.example","proxyPort":"8080","proxyProtocol":"http","proxyUsername":"route-id"}`,
+			want: models.InstanceProxy{ProxyHost: "proxy.example", ProxyPort: "8080", ProxyProtocol: "http", ProxyUsername: "route-id"},
+		},
+		{
+			name: "other protocol does not inherit it",
+			body: `{"proxyHost":"proxy.example","proxyPort":"4443","proxyProtocol":"socks5","proxyUsername":"route-id"}`,
+			want: models.InstanceProxy{ProxyHost: "proxy.example", ProxyPort: "4443", ProxyProtocol: "socks5", ProxyUsername: "route-id"},
+		},
+		{
+			name: "other user does not inherit it",
+			body: `{"proxyHost":"proxy.example","proxyPort":"4443","proxyProtocol":"http","proxyUsername":"other-user"}`,
+			want: models.InstanceProxy{ProxyHost: "proxy.example", ProxyPort: "4443", ProxyProtocol: "http", ProxyUsername: "other-user"},
+		},
+		{
+			name: "update without proxy keeps it",
+			body: `{"groupsIgnore":true}`,
+			want: proxiedInstance().InstanceProxy,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := newRedisInstanceRepo(t)
+			rec := serveInstanceUpdate(t, repo, tc.body)
+			if rec.Code != http.StatusCreated {
+				t.Fatalf("status = %d, want %d (body=%s)", rec.Code, http.StatusCreated, rec.Body.String())
+			}
+			if strings.Contains(rec.Body.String(), "proxyPassword") {
+				t.Fatalf("response must not echo the proxy password: %s", rec.Body.String())
+			}
+			if got := storedProxy(t, repo).InstanceProxy; got != tc.want {
+				t.Fatalf("stored proxy = %+v, want %+v", got, tc.want)
+			}
+		})
 	}
 }

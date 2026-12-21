@@ -117,6 +117,13 @@ func (s *Instance) Create(ctx echo.Context) error {
 	})
 }
 
+func sameProxyTarget(a, b models.InstanceProxy) bool {
+	return a.ProxyProtocol == b.ProxyProtocol &&
+		a.ProxyHost == b.ProxyHost &&
+		a.ProxyPort == b.ProxyPort &&
+		a.ProxyUsername == b.ProxyUsername
+}
+
 func publicInstance(instance *models.Instance) *models.Instance {
 	if instance == nil {
 		return nil
@@ -161,7 +168,15 @@ func (s *Instance) Update(ctx echo.Context) error {
 			Base64:  request.Webhook.Base64,
 			Events:  request.Webhook.Events,
 		},
-		InstanceProxy: request.InstanceProxy,
+		InstanceProxy: models.InstanceProxy{
+			ProxyHost:     request.ProxyHost,
+			ProxyPort:     request.ProxyPort,
+			ProxyProtocol: request.ProxyProtocol,
+			ProxyUsername: request.ProxyUsername,
+		},
+	}
+	if request.ProxyPassword != nil {
+		toUpdate.ProxyPassword = *request.ProxyPassword
 	}
 	if request.GroupsIgnore != nil {
 		toUpdate.GroupsIgnore = request.GroupsIgnore
@@ -182,19 +197,32 @@ func (s *Instance) Update(ctx echo.Context) error {
 		toUpdate.RejectCall = request.RejectCall
 	}
 
-	if request.Webhook.URL != "" {
-		stored, err := s.repo.List(c, request.ID)
+	keepsProxyPassword := request.ProxyHost != "" && request.ProxyPassword == nil
+
+	var stored *models.Instance
+	if request.Webhook.URL != "" || keepsProxyPassword {
+		found, err := s.repo.List(c, request.ID)
 		if err != nil {
 			zap.L().Error("failed to list instances", zap.Error(err))
 			return utils.HTTPFail(ctx, http.StatusInternalServerError, err, "failed to update instance")
 		}
+		if len(found) > 0 {
+			stored = &found[0]
+		}
+	}
+
+	if request.Webhook.URL != "" {
 		var storedHeaders map[string]string
-		if len(stored) > 0 {
-			storedHeaders = stored[0].Webhook.Headers
+		if stored != nil {
+			storedHeaders = stored.Webhook.Headers
 		}
 		if err := validateWebhookHeaderTransport(request.Webhook.URL, storedHeaders); err != nil {
 			return utils.HTTPFail(ctx, http.StatusBadRequest, err, err.Error())
 		}
+	}
+
+	if keepsProxyPassword && stored != nil && sameProxyTarget(stored.InstanceProxy, toUpdate.InstanceProxy) {
+		toUpdate.ProxyPassword = stored.ProxyPassword
 	}
 
 	instance, err := s.repo.Update(c, request.ID, toUpdate)

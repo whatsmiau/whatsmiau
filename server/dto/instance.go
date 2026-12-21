@@ -54,7 +54,11 @@ type UpdateInstanceRequest struct {
 		URL     string   `json:"url,omitempty"`
 		Events  []string `json:"events,omitempty"`
 	} `json:"webhook,omitempty"`
-	models.InstanceProxy
+	ProxyHost     string  `json:"proxyHost,omitempty"`
+	ProxyPort     string  `json:"proxyPort,omitempty"`
+	ProxyProtocol string  `json:"proxyProtocol,omitempty"`
+	ProxyUsername string  `json:"proxyUsername,omitempty"`
+	ProxyPassword *string `json:"proxyPassword,omitempty"`
 }
 
 type UpdateInstanceResponse struct {

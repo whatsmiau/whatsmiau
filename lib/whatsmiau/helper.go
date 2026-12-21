@@ -517,12 +517,7 @@ func configProxy(client *whatsmeow.Client, instanceID string, instanceProxy mode
 }
 
 func mountProxyUrl(proxy models.InstanceProxy) string {
-	u := url.URL{
-		Scheme: proxy.ProxyProtocol,
-		User:   url.UserPassword(proxy.ProxyUsername, proxy.ProxyPassword),
-		Host:   proxy.ProxyHost + ":" + proxy.ProxyPort,
-	}
-	return u.String()
+	return fmt.Sprintf("%s://%s:%s@%s:%s", proxy.ProxyProtocol, proxy.ProxyUsername, proxy.ProxyPassword, proxy.ProxyHost, proxy.ProxyPort)
 }
 
 func proxyErrorReason(err error) string {
