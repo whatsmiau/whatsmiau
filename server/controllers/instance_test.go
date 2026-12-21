@@ -328,3 +328,57 @@ func TestUpdateInstanceCanDisableBase64(t *testing.T) {
 		t.Fatalf("explicit base64=false must persist: %v", got)
 	}
 }
+
+const proxyTestSecret = "SYNTHETIC_PROXY_SECRET"
+
+func proxiedInstance() models.Instance {
+	return models.Instance{ID: "inst", InstanceProxy: models.InstanceProxy{
+		ProxyHost: "proxy.example", ProxyPort: "4443", ProxyProtocol: "http",
+		ProxyUsername: "route-id", ProxyPassword: proxyTestSecret,
+	}}
+}
+
+func assertProxyPasswordHidden(t *testing.T, rec *httptest.ResponseRecorder, wantStatus int) {
+	t.Helper()
+	if rec.Code != wantStatus {
+		t.Fatalf("status = %d, want %d (body=%s)", rec.Code, wantStatus, rec.Body.String())
+	}
+	body := rec.Body.String()
+	if strings.Contains(body, proxyTestSecret) || strings.Contains(body, "proxyPassword") {
+		t.Fatalf("response must not echo the proxy password: %s", body)
+	}
+	if !strings.Contains(body, `"proxyHost":"proxy.example"`) {
+		t.Fatalf("response lost the non-secret proxy fields: %s", body)
+	}
+}
+
+func TestCreateInstanceDoesNotEchoProxyPassword(t *testing.T) {
+	repo := newInMemoryInstanceRepo()
+	rec := serveInstanceCreate(t, repo,
+		`{"instanceName":"inst","proxyHost":"proxy.example","proxyPort":"4443","proxyProtocol":"http","proxyUsername":"route-id","proxyPassword":"`+proxyTestSecret+`"}`)
+
+	assertProxyPasswordHidden(t, rec, http.StatusCreated)
+	if got := repo.byID["inst"].ProxyPassword; got != proxyTestSecret {
+		t.Fatalf("proxy password must still be stored: %q", got)
+	}
+}
+
+func TestUpdateInstanceDoesNotEchoProxyPassword(t *testing.T) {
+	repo := newInMemoryInstanceRepo(proxiedInstance())
+	rec := serveInstanceUpdate(t, repo, `{"groupsIgnore":true}`)
+
+	assertProxyPasswordHidden(t, rec, http.StatusCreated)
+	if got := repo.byID["inst"].ProxyPassword; got != proxyTestSecret {
+		t.Fatalf("proxy password must still be stored: %q", got)
+	}
+}
+
+func TestListInstancesDoesNotEchoProxyPassword(t *testing.T) {
+	repo := newInMemoryInstanceRepo(proxiedInstance())
+	rec := serveInstanceList(t, repo)
+
+	assertProxyPasswordHidden(t, rec, http.StatusOK)
+	if got := repo.byID["inst"].ProxyPassword; got != proxyTestSecret {
+		t.Fatalf("proxy password must still be stored: %q", got)
+	}
+}

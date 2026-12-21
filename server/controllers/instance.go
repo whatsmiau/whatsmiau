@@ -102,7 +102,7 @@ func (s *Instance) Create(ctx echo.Context) error {
 		}
 
 		return ctx.JSON(http.StatusCreated, dto.CreateInstanceResponse{
-			Instance: request.Instance,
+			Instance: publicInstance(request.Instance),
 			Migration: &dto.MigrationResult{
 				JID:       result.JID,
 				LID:       result.LID,
@@ -113,8 +113,17 @@ func (s *Instance) Create(ctx echo.Context) error {
 	}
 
 	return ctx.JSON(http.StatusCreated, dto.CreateInstanceResponse{
-		Instance: request.Instance,
+		Instance: publicInstance(request.Instance),
 	})
+}
+
+func publicInstance(instance *models.Instance) *models.Instance {
+	if instance == nil {
+		return nil
+	}
+	public := *instance
+	public.ProxyPassword = ""
+	return &public
 }
 
 // Update godoc
@@ -206,7 +215,7 @@ func (s *Instance) Update(ctx echo.Context) error {
 	}
 
 	return ctx.JSON(http.StatusCreated, dto.UpdateInstanceResponse{
-		Instance: instance,
+		Instance: publicInstance(instance),
 	})
 }
 
@@ -249,7 +258,7 @@ func (s *Instance) List(ctx echo.Context) error {
 		instance.Webhook.Headers = nil
 
 		response = append(response, dto.ListInstancesResponse{
-			Instance:     &instance,
+			Instance:     publicInstance(&instance),
 			OwnerJID:     jid.ToNonAD().String(),
 			InstanceName: instance.ID,
 		})

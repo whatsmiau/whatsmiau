@@ -10,6 +10,7 @@ import (
 	"math"
 	"mime"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -506,12 +507,30 @@ func configProxy(client *whatsmeow.Client, instanceID string, instanceProxy mode
 
 	proxyUrl := mountProxyUrl(instanceProxy)
 	if err := client.SetProxyAddress(proxyUrl, opts); err != nil {
-		zap.L().Error("failed to set proxy address", zap.Error(err), zap.Any("instanceProxy", instanceProxy), zap.Any("jid", jid))
+		zap.L().Error("failed to set proxy address",
+			zap.String("error", proxyErrorReason(err)),
+			zap.String("proxyProtocol", instanceProxy.ProxyProtocol),
+			zap.String("proxyHost", instanceProxy.ProxyHost),
+			zap.String("proxyPort", instanceProxy.ProxyPort),
+			zap.Any("jid", jid))
 	}
 }
 
 func mountProxyUrl(proxy models.InstanceProxy) string {
-	return fmt.Sprintf("%s://%s:%s@%s:%s", proxy.ProxyProtocol, proxy.ProxyUsername, proxy.ProxyPassword, proxy.ProxyHost, proxy.ProxyPort)
+	u := url.URL{
+		Scheme: proxy.ProxyProtocol,
+		User:   url.UserPassword(proxy.ProxyUsername, proxy.ProxyPassword),
+		Host:   proxy.ProxyHost + ":" + proxy.ProxyPort,
+	}
+	return u.String()
+}
+
+func proxyErrorReason(err error) string {
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) {
+		return urlErr.Err.Error()
+	}
+	return err.Error()
 }
 
 func buildVCard(fullName, wuid, phone, organization, email, urlValue string) string {
