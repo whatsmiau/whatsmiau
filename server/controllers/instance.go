@@ -8,11 +8,11 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/polymorfa/hypermeow/types"
 	"github.com/verbeux-ai/whatsmiau/env"
 	"github.com/verbeux-ai/whatsmiau/lib/whatsmiau"
 	"github.com/verbeux-ai/whatsmiau/models"
 	"github.com/verbeux-ai/whatsmiau/repositories/instances"
-	"go.mau.fi/whatsmeow/types"
 
 	"github.com/go-playground/validator/v10"
 	"github.com/labstack/echo/v4"

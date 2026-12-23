@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/polymorfa/hypermeow"
 	"github.com/puzpuzpuz/xsync/v4"
-	"go.mau.fi/whatsmeow"
 )
 
 func TestPublicPairingError(t *testing.T) {

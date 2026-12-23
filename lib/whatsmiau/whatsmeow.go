@@ -8,6 +8,14 @@ import (
 	"sync"
 	"time"
 
+	"github.com/polymorfa/hypermeow"
+	"github.com/polymorfa/hypermeow/proto/waCompanionReg"
+	"github.com/polymorfa/hypermeow/proto/waWa6"
+	"github.com/polymorfa/hypermeow/store"
+	"github.com/polymorfa/hypermeow/store/sqlstore"
+	"github.com/polymorfa/hypermeow/types"
+	"github.com/polymorfa/hypermeow/types/events"
+	waLog "github.com/polymorfa/hypermeow/util/log"
 	"github.com/purpshell/meowcaller"
 	"github.com/puzpuzpuz/xsync/v4"
 	"github.com/verbeux-ai/whatsmiau/env"
@@ -16,14 +24,6 @@ import (
 	"github.com/verbeux-ai/whatsmiau/models"
 	"github.com/verbeux-ai/whatsmiau/repositories/instances"
 	"github.com/verbeux-ai/whatsmiau/services"
-	"go.mau.fi/whatsmeow"
-	"go.mau.fi/whatsmeow/proto/waCompanionReg"
-	"go.mau.fi/whatsmeow/proto/waWa6"
-	"go.mau.fi/whatsmeow/store"
-	"go.mau.fi/whatsmeow/store/sqlstore"
-	"go.mau.fi/whatsmeow/types"
-	"go.mau.fi/whatsmeow/types/events"
-	waLog "go.mau.fi/whatsmeow/util/log"
 	"go.uber.org/zap"
 	"golang.org/x/net/context"
 	"google.golang.org/protobuf/proto"
@@ -150,36 +150,23 @@ func LoadMiau(ctx context.Context, container *sqlstore.Container) {
 	clientLog := waLog.Stdout("Client", level, false)
 	clientsToConnect := make([]*whatsmeow.Client, 0, len(deviceStore))
 	for _, device := range deviceStore {
+		if device.ID == nil {
+			zap.L().Error("device without id on db")
+			continue
+		}
+		instanceFound, ok := instanceByRemoteJid[device.ID.String()]
+		if !ok {
+			// Keep persisted credentials when the instance binding is missing.
+			zap.L().Warn("saved device has no instance binding", zap.Stringer("jid", *device.ID))
+			continue
+		}
 		client := newWhatsmeowClient(device, clientLog)
-		if client.Store.ID == nil {
-			zap.L().Error("device without id on db", zap.Any("device", device))
-			continue
+		configProxy(client, instanceFound.ID, instanceFound.InstanceProxy)
+		if env.Env.CallsEnabled {
+			callClients.Store(instanceFound.ID, newCallClient(client))
 		}
-
-		instanceFound, ok := instanceByRemoteJid[client.Store.ID.String()]
-		if ok {
-			configProxy(client, instanceFound.ID, instanceFound.InstanceProxy)
-			if env.Env.CallsEnabled {
-				callClients.Store(instanceFound.ID, newCallClient(client))
-			}
-			clients.Store(instanceFound.ID, client)
-			clientsToConnect = append(clientsToConnect, client)
-			continue
-		}
-
-		if err := client.Logout(context.TODO()); err != nil {
-			jid := ""
-			if client.Store != nil && client.Store.ID != nil {
-				jid = client.Store.ID.String()
-			}
-			zap.L().Error("failed to logout", zap.Error(err), zap.String("jid", jid))
-		}
-		client.Disconnect()
-		if client.Store != nil && client.Store.ID != nil {
-			if err := client.Store.Delete(context.Background()); err != nil {
-				zap.L().Error("failed to delete device", zap.Error(err))
-			}
-		}
+		clients.Store(instanceFound.ID, client)
+		clientsToConnect = append(clientsToConnect, client)
 	}
 
 	runLoadMiauTasks(clientsToConnect, func(client *whatsmeow.Client) {

@@ -7,11 +7,11 @@ import (
 	"testing"
 	"unsafe"
 
+	"github.com/polymorfa/hypermeow"
 	"github.com/purpshell/meowcaller"
 	"github.com/puzpuzpuz/xsync/v4"
 	"github.com/verbeux-ai/whatsmiau/env"
 	"github.com/verbeux-ai/whatsmiau/models"
-	"go.mau.fi/whatsmeow"
 )
 
 func setCallPhase(t *testing.T, call *meowcaller.Call, phase meowcaller.CallPhase) {

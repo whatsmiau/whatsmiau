@@ -12,11 +12,11 @@ import (
 	"testing"
 
 	"github.com/labstack/echo/v4"
+	"github.com/polymorfa/hypermeow"
+	"github.com/polymorfa/hypermeow/store"
+	"github.com/polymorfa/hypermeow/types"
 	"github.com/puzpuzpuz/xsync/v4"
 	"github.com/verbeux-ai/whatsmiau/models"
-	"go.mau.fi/whatsmeow"
-	"go.mau.fi/whatsmeow/store"
-	"go.mau.fi/whatsmeow/types"
 )
 
 type pendingSessionTransport func(*http.Request) (*http.Response, error)

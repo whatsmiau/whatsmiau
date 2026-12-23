@@ -1,6 +1,6 @@
 package whatsmiau
 
-import "go.mau.fi/whatsmeow/proto/waE2E"
+import "github.com/polymorfa/hypermeow/proto/waE2E"
 
 func convertExternalAdReply(ad *waE2E.ContextInfo_ExternalAdReplyInfo) *WookMessageContextInfoExternalAdReply {
 	if ad == nil {

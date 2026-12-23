@@ -4,9 +4,9 @@ import (
 	"context"
 	"testing"
 
+	"github.com/polymorfa/hypermeow"
 	"github.com/puzpuzpuz/xsync/v4"
 	"github.com/verbeux-ai/whatsmiau/models"
-	"go.mau.fi/whatsmeow"
 )
 
 func TestLogoutUnlockedClearsRuntimeStateWithoutClient(t *testing.T) {

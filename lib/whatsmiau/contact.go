@@ -4,7 +4,7 @@ import (
 	"context"
 	"sort"
 
-	"go.mau.fi/whatsmeow"
+	"github.com/polymorfa/hypermeow"
 )
 
 type ListContactsRequest struct{ InstanceID string }

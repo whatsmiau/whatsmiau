@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/polymorfa/hypermeow"
+	"github.com/polymorfa/hypermeow/types"
 	"github.com/puzpuzpuz/xsync/v4"
-	"go.mau.fi/whatsmeow"
-	"go.mau.fi/whatsmeow/types"
 )
 
 type fakeNewsletterClient struct {

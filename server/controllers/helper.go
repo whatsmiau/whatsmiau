@@ -7,10 +7,10 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/polymorfa/hypermeow/types"
 	"github.com/verbeux-ai/whatsmiau/lib/whatsmiau"
 	"github.com/verbeux-ai/whatsmiau/models"
 	"github.com/verbeux-ai/whatsmiau/server/dto"
-	"go.mau.fi/whatsmeow/types"
 )
 
 func numberToJid(number string) (*types.JID, error) {

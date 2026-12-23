@@ -4,8 +4,8 @@ import (
 	"errors"
 	"net/http"
 
+	"github.com/polymorfa/hypermeow"
 	"github.com/verbeux-ai/whatsmiau/lib/whatsmiau"
-	"go.mau.fi/whatsmeow"
 )
 
 // mapStatusError is the error contract of the status routes. It separates refusals, where

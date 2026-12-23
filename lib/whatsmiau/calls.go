@@ -10,11 +10,11 @@ import (
 	"sync"
 	"time"
 
+	"github.com/polymorfa/hypermeow"
+	"github.com/polymorfa/hypermeow/types"
 	"github.com/purpshell/meowcaller"
 	"github.com/rs/zerolog"
 	"github.com/verbeux-ai/whatsmiau/env"
-	"go.mau.fi/whatsmeow"
-	"go.mau.fi/whatsmeow/types"
 
 	"go.uber.org/zap"
 )
