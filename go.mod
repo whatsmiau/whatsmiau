@@ -143,4 +143,4 @@ require (
 	gopkg.in/yaml.v3 v3.0.1 // indirect
 )
 
-replace github.com/polymorfa/hypermeow => ../hypermeow
+replace github.com/polymorfa/hypermeow => github.com/whatsmiau/hypermeow v0.0.0-20261223115852-72a813e8f9a5
