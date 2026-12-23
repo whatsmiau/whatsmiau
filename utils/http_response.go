@@ -29,7 +29,7 @@ func HTTPFail(ctx echo.Context, code int, err error, message string) error {
 	}
 
 	if err != nil {
-		result.ErrorMessage = err.Error()
+		result.ErrorMessage = protocolErrorMessage(err)
 	}
 
 	return ctx.JSON(code, result)

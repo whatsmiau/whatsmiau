@@ -5,8 +5,8 @@ import (
 	"time"
 
 	"github.com/labstack/echo/v4"
+	"github.com/polymorfa/hypermeow"
 	"github.com/verbeux-ai/whatsmiau/utils"
-	"go.mau.fi/whatsmeow"
 )
 
 // Root godoc

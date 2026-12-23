@@ -13,7 +13,7 @@ import (
 	"strings"
 	"testing"
 
-	"go.mau.fi/whatsmeow/proto/waE2E"
+	"github.com/polymorfa/hypermeow/proto/waE2E"
 )
 
 func TestBuildSendTextMessageWithLinkPreview(t *testing.T) {

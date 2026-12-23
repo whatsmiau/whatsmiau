@@ -8,9 +8,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/polymorfa/hypermeow/types"
 	"github.com/verbeux-ai/whatsmiau/lib/whatsmiau"
 	"github.com/verbeux-ai/whatsmiau/server/dto"
-	"go.mau.fi/whatsmeow/types"
 )
 
 func TestNumberToJidAcceptsInternationalNumbers(t *testing.T) {

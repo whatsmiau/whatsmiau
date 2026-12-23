@@ -1,6 +1,6 @@
 package whatsmiau
 
-import "go.mau.fi/whatsmeow/proto/waE2E"
+import "github.com/polymorfa/hypermeow/proto/waE2E"
 
 func (s *Whatsmiau) convertMessageContext(ci *waE2E.ContextInfo) WookMessageContextInfo {
 	if ci == nil {

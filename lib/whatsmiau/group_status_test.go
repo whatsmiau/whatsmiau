@@ -9,11 +9,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/polymorfa/hypermeow"
+	"github.com/polymorfa/hypermeow/proto/waE2E"
+	"github.com/polymorfa/hypermeow/store"
+	"github.com/polymorfa/hypermeow/types"
 	"github.com/puzpuzpuz/xsync/v4"
-	"go.mau.fi/whatsmeow"
-	"go.mau.fi/whatsmeow/proto/waE2E"
-	"go.mau.fi/whatsmeow/store"
-	"go.mau.fi/whatsmeow/types"
 )
 
 var testStatusGroupJID = types.NewJID("120363000000000001", types.GroupServer)

@@ -6,8 +6,8 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/polymorfa/hypermeow"
 	"github.com/verbeux-ai/whatsmiau/lib/whatsmiau"
-	"go.mau.fi/whatsmeow"
 )
 
 func TestMapStatusError(t *testing.T) {

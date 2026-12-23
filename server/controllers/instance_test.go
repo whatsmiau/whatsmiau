@@ -10,6 +10,8 @@ import (
 	"testing"
 
 	"github.com/labstack/echo/v4"
+	goWhatsmeow "github.com/polymorfa/hypermeow"
+	"github.com/polymorfa/hypermeow/store"
 	"github.com/puzpuzpuz/xsync/v4"
 	"github.com/verbeux-ai/whatsmiau/env"
 	"github.com/verbeux-ai/whatsmiau/interfaces"
@@ -17,8 +19,6 @@ import (
 	"github.com/verbeux-ai/whatsmiau/models"
 	"github.com/verbeux-ai/whatsmiau/server/dto"
 	"github.com/verbeux-ai/whatsmiau/server/middleware"
-	goWhatsmeow "go.mau.fi/whatsmeow"
-	"go.mau.fi/whatsmeow/store"
 )
 
 // cachedInstance returns a core with just the instance cache wired, so handlers

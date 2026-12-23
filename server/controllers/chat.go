@@ -9,12 +9,12 @@ import (
 
 	"github.com/go-playground/validator/v10"
 	"github.com/labstack/echo/v4"
+	"github.com/polymorfa/hypermeow"
+	"github.com/polymorfa/hypermeow/types"
 	"github.com/verbeux-ai/whatsmiau/interfaces"
 	"github.com/verbeux-ai/whatsmiau/lib/whatsmiau"
 	"github.com/verbeux-ai/whatsmiau/server/dto"
 	"github.com/verbeux-ai/whatsmiau/utils"
-	"go.mau.fi/whatsmeow"
-	"go.mau.fi/whatsmeow/types"
 	"go.uber.org/zap"
 	"golang.org/x/sync/singleflight"
 )
@@ -305,12 +305,12 @@ func (s *Chat) DeleteMessageForEveryone(ctx echo.Context) error {
 
 	c := ctx.Request().Context()
 	if err := s.whatsmiau.DeleteMessageForEveryone(c, &whatsmiau.DeleteMessageForEveryoneRequest{
-		InstanceID:       request.InstanceID,
-		RemoteJID:        remoteJid,
-		MessageID:        request.ID,
-		FromMe:           request.FromMe,
-		ParticipantJID:   participantJid,
-		GroupStatus:      request.GroupStatus,
+		InstanceID:     request.InstanceID,
+		RemoteJID:      remoteJid,
+		MessageID:      request.ID,
+		FromMe:         request.FromMe,
+		ParticipantJID: participantJid,
+		GroupStatus:    request.GroupStatus,
 	}); err != nil {
 		zap.L().Error("Whatsmiau.DeleteMessageForEveryone failed", zap.Error(err))
 		return utils.HTTPFail(ctx, http.StatusInternalServerError, err, "failed to delete message for everyone")

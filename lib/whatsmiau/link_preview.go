@@ -19,8 +19,8 @@ import (
 	_ "golang.org/x/image/webp"
 	_ "image/png"
 
-	"go.mau.fi/whatsmeow"
-	"go.mau.fi/whatsmeow/types"
+	"github.com/polymorfa/hypermeow"
+	"github.com/polymorfa/hypermeow/types"
 	"go.uber.org/zap"
 	"golang.org/x/image/draw"
 	"golang.org/x/net/html"

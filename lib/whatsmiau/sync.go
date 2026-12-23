@@ -6,18 +6,18 @@ import (
 	"sync"
 	"time"
 
-	"go.mau.fi/whatsmeow"
-	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
-	"go.mau.fi/whatsmeow/types"
-	"go.mau.fi/whatsmeow/types/events"
+	"github.com/polymorfa/hypermeow"
+	waE2E "github.com/polymorfa/hypermeow/proto/waE2E"
+	"github.com/polymorfa/hypermeow/types"
+	"github.com/polymorfa/hypermeow/types/events"
 	"google.golang.org/protobuf/proto"
 )
 
 const (
 	// syncTimeout is how long to wait for the phone to respond per page.
-	syncTimeout = 30 * time.Second
+	syncTimeout      = 30 * time.Second
 	syncDefaultCount = 50
-	maxSyncMessages = 500
+	maxSyncMessages  = 500
 )
 
 var ErrSyncTimeout = errors.New("timeout: phone did not respond in time")

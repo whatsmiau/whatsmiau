@@ -21,6 +21,12 @@ jobs:
       AWS_EC2_METADATA_DISABLED: "true"
     steps:
       - uses: actions/checkout@v4
+      - name: Check out the legacy core for migration compatibility
+        uses: actions/checkout@v4
+        with:
+          ref: 12ef93ab3b8b3fa74beff57f10eac4b75373a0b2
+          path: .compat-baseline
+          persist-credentials: false
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
@@ -30,6 +36,8 @@ jobs:
         run: go test ./...
       - name: Build core
         run: go build ./...
+      - name: Compare the HTTP contract and migrate legacy sessions
+        run: bash tests/migration/run.sh .compat-baseline
       - name: Stop disposable S3 service
         if: always()
         run: docker compose -p whatsmiau-s3-test -f docker-compose.s3-test.yml down -v

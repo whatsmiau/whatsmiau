@@ -4,8 +4,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/polymorfa/hypermeow"
 	"github.com/verbeux-ai/whatsmiau/models"
-	"go.mau.fi/whatsmeow"
 )
 
 func TestConfigProxyLogOmitsCredentials(t *testing.T) {

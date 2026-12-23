@@ -5,7 +5,7 @@ import (
 	"errors"
 	"testing"
 
-	"go.mau.fi/whatsmeow/types"
+	"github.com/polymorfa/hypermeow/types"
 )
 
 type fakeGroupAddModeClient struct {
