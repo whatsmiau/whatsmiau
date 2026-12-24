@@ -180,25 +180,12 @@ func (s *Chat) SendChatPresence(ctx echo.Context) error {
 		presenceType = types.ChatPresenceMediaAudio
 	}
 
-	if request.Delay > 0 {
-		go func() {
-			time.Sleep(time.Duration(request.Delay) * time.Millisecond)
-			if err := s.whatsmiau.ChatPresence(&whatsmiau.ChatPresenceRequest{
-				InstanceID: request.InstanceID,
-				RemoteJID:  number,
-				Presence:   types.ChatPresencePaused,
-				Media:      types.ChatPresenceMediaText,
-			}); err != nil {
-				zap.L().Error("Whatsmiau.ReadMessages failed", zap.Error(err))
-			}
-		}()
-	}
-
-	if err := s.whatsmiau.ChatPresence(&whatsmiau.ChatPresenceRequest{
+	if err := s.whatsmiau.ChatPresenceContext(ctx.Request().Context(), &whatsmiau.ChatPresenceRequest{
 		InstanceID: request.InstanceID,
 		RemoteJID:  number,
 		Presence:   presence,
 		Media:      presenceType,
+		PauseAfter: time.Duration(request.Delay) * time.Millisecond,
 	}); err != nil {
 		zap.L().Error("Whatsmiau.ReadMessages failed", zap.Error(err))
 		return utils.HTTPFail(ctx, http.StatusInternalServerError, err, "Whatsmiau.ChatPresence failed")

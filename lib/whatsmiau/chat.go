@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"go.mau.fi/whatsmeow"
+	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/types"
 	"go.uber.org/zap"
 	"golang.org/x/net/context"
@@ -51,9 +52,19 @@ type ChatPresenceRequest struct {
 	RemoteJID  *types.JID              `json:"remote_jid"`
 	Presence   types.ChatPresence      `json:"presence"`
 	Media      types.ChatPresenceMedia `json:"media"`
+
+	// PauseAfter, when positive, clears the indicator after this long.
+	PauseAfter time.Duration `json:"-"`
 }
 
+// ChatPresence is ChatPresenceContext for callers without a context.
 func (s *Whatsmiau) ChatPresence(data *ChatPresenceRequest) error {
+	return s.ChatPresenceContext(context.Background(), data)
+}
+
+// ChatPresenceContext sends the indicator to the address a message to the same
+// recipient would use.
+func (s *Whatsmiau) ChatPresenceContext(ctx context.Context, data *ChatPresenceRequest) error {
 	client, ok := s.clients.Load(data.InstanceID)
 	if !ok {
 		return whatsmeow.ErrClientIsNil
@@ -65,7 +76,54 @@ func (s *Whatsmiau) ChatPresence(data *ChatPresenceRequest) error {
 		return nil
 	}
 
-	return client.SendChatPresence(context.TODO(), *data.RemoteJID, data.Presence, data.Media)
+	instanceID := data.InstanceID
+	return sendPresence(ctx, s.presenceJID(ctx, client, *data.RemoteJID), data, func(ctx context.Context, to types.JID, state types.ChatPresence, media types.ChatPresenceMedia) error {
+		// The client may have been replaced by the time of the pause.
+		client, ok := s.clients.Load(instanceID)
+		if !ok {
+			return whatsmeow.ErrClientIsNil
+		}
+		return client.SendChatPresence(ctx, to, state, media)
+	})
+}
+
+func sendPresence(ctx context.Context, to types.JID, data *ChatPresenceRequest, send func(context.Context, types.JID, types.ChatPresence, types.ChatPresenceMedia) error) error {
+	if err := send(ctx, to, data.Presence, data.Media); err != nil {
+		return err
+	}
+	if data.PauseAfter > 0 {
+		time.AfterFunc(data.PauseAfter, func() {
+			if err := send(context.Background(), to, types.ChatPresencePaused, types.ChatPresenceMediaText); err != nil {
+				zap.L().Error("failed to pause chat presence", zap.Error(err))
+			}
+		})
+	}
+	return nil
+}
+
+func (s *Whatsmiau) presenceJID(ctx context.Context, client *whatsmeow.Client, to types.JID) types.JID {
+	if to.Server != types.DefaultUserServer || client.Store == nil || client.Store.LIDs == nil {
+		return to
+	}
+	lids := client.Store.LIDs
+	return boundedLookup(ctx, to, func(ctx context.Context) types.JID {
+		return lookupPresenceJID(ctx, to, lids, func(ctx context.Context, jid types.JID) types.JID {
+			return s.resolveJID(ctx, client, jid)
+		}, client.GetUserInfo)
+	})
+}
+
+func lookupPresenceJID(ctx context.Context, to types.JID, lids store.LIDStore, resolve func(context.Context, types.JID) types.JID, userInfo userInfoFunc) types.JID {
+	if to.Server != types.DefaultUserServer {
+		return to
+	}
+	lid, err := lids.GetLIDForPN(ctx, to)
+	if err == nil && lid.IsEmpty() && ctx.Err() == nil {
+		if resolved := resolve(ctx, to); resolved != to {
+			return lookupTypingJID(ctx, resolved, lids, userInfo)
+		}
+	}
+	return finishTypingLookup(ctx, to, lid, err, userInfo)
 }
 
 type NumberExistsRequest struct {
