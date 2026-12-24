@@ -51,15 +51,9 @@ type ChatPresenceRequest struct {
 	RemoteJID  *types.JID              `json:"remote_jid"`
 	Presence   types.ChatPresence      `json:"presence"`
 	Media      types.ChatPresenceMedia `json:"media"`
-
-	// sentTo is the address of the first call. Later calls with the same
-	// request, such as the pause, reuse it even if that lookup had failed.
-	sentTo *types.JID
 }
 
-// ChatPresence sends the indicator to the address a message to the same
-// recipient would use.
-func (s *Whatsmiau) ChatPresence(ctx context.Context, data *ChatPresenceRequest) error {
+func (s *Whatsmiau) ChatPresence(data *ChatPresenceRequest) error {
 	client, ok := s.clients.Load(data.InstanceID)
 	if !ok {
 		return whatsmeow.ErrClientIsNil
@@ -71,22 +65,7 @@ func (s *Whatsmiau) ChatPresence(ctx context.Context, data *ChatPresenceRequest)
 		return nil
 	}
 
-	if data.sentTo == nil {
-		to := s.presenceJID(ctx, client, *data.RemoteJID)
-		data.sentTo = &to
-	}
-	return client.SendChatPresence(ctx, *data.sentTo, data.Presence, data.Media)
-}
-
-func (s *Whatsmiau) presenceJID(ctx context.Context, client *whatsmeow.Client, to types.JID) types.JID {
-	if to.Server == types.DefaultUserServer && client.Store != nil && client.Store.LIDs != nil {
-		if lid, err := client.Store.LIDs.GetLIDForPN(ctx, to); err == nil && !lid.IsEmpty() {
-			return lid
-		}
-	}
-	ctx, cancel := context.WithTimeout(ctx, typingLookupTimeout)
-	defer cancel()
-	return typingJID(ctx, client, s.resolveJID(ctx, client, to))
+	return client.SendChatPresence(context.TODO(), *data.RemoteJID, data.Presence, data.Media)
 }
 
 type NumberExistsRequest struct {

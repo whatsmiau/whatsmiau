@@ -121,7 +121,7 @@ func (s *Message) SendPtv(ctx echo.Context) error {
 	}
 
 	c := ctx.Request().Context()
-	if err := s.whatsmiau.ChatPresence(c, &whatsmiau.ChatPresenceRequest{
+	if err := s.whatsmiau.ChatPresence(&whatsmiau.ChatPresenceRequest{
 		InstanceID: request.InstanceID,
 		RemoteJID:  jid,
 		Presence:   types.ChatPresenceComposing,

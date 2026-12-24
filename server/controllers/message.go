@@ -158,7 +158,7 @@ func (s *Message) SendAudio(ctx echo.Context) error {
 	}
 
 	c := ctx.Request().Context()
-	if err := s.whatsmiau.ChatPresence(c, &whatsmiau.ChatPresenceRequest{
+	if err := s.whatsmiau.ChatPresence(&whatsmiau.ChatPresenceRequest{
 		InstanceID: request.InstanceID,
 		RemoteJID:  jid,
 		Presence:   types.ChatPresenceComposing,
@@ -494,7 +494,7 @@ func (s *Message) SendList(ctx echo.Context) error {
 	}
 
 	c := ctx.Request().Context()
-	if err := s.whatsmiau.ChatPresence(c, &whatsmiau.ChatPresenceRequest{
+	if err := s.whatsmiau.ChatPresence(&whatsmiau.ChatPresenceRequest{
 		InstanceID: request.InstanceID,
 		RemoteJID:  jid,
 		Presence:   types.ChatPresenceComposing,
@@ -581,7 +581,7 @@ func (s *Message) SendButtons(ctx echo.Context) error {
 	}
 
 	c := ctx.Request().Context()
-	if err := s.whatsmiau.ChatPresence(c, &whatsmiau.ChatPresenceRequest{
+	if err := s.whatsmiau.ChatPresence(&whatsmiau.ChatPresenceRequest{
 		InstanceID: request.InstanceID,
 		RemoteJID:  jid,
 		Presence:   types.ChatPresenceComposing,
