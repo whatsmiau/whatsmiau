@@ -10,6 +10,7 @@ import (
 	"go.mau.fi/whatsmeow"
 	waBinary "go.mau.fi/whatsmeow/binary"
 	"go.mau.fi/whatsmeow/proto/waE2E"
+	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/types"
 	"go.uber.org/zap"
 	"google.golang.org/protobuf/proto"
@@ -30,7 +31,8 @@ type SendText struct {
 	MentionsEveryOne bool       `json:"mentionsEveryOne,omitempty"`
 	Mentioned        []string   `json:"mentioned,omitempty"`
 	// Question posts the text as a channel question, answered privately.
-	Question bool `json:"question,omitempty"`
+	Question bool          `json:"question,omitempty"`
+	Delay    time.Duration `json:"-"`
 
 	// Caller-supplied card metadata; when set, the page is not fetched.
 	LinkPreviewImage       string `json:"linkPreviewImage,omitempty"`
@@ -66,6 +68,19 @@ func (s *Whatsmiau) SendText(ctx context.Context, data *SendText) (*SendTextResp
 		if err := requireNewsletter(resolved, "question"); err != nil {
 			return nil, err
 		}
+	}
+
+	if err := sendTextTyping(ctx, typingJID(ctx, client, resolved), data.Delay, client.SendChatPresence); err != nil {
+		return nil, err
+	}
+
+	// A restart during the delay replaces the client.
+	client, ok = s.clients.Load(data.InstanceID)
+	if !ok {
+		return nil, whatsmeow.ErrClientIsNil
+	}
+
+	if data.Question {
 		res, err := client.SendMessage(ctx, resolved, buildQuestionMessage(data.Text))
 		if err != nil {
 			return nil, err
@@ -93,6 +108,68 @@ func (s *Whatsmiau) SendText(ctx context.Context, data *SendText) (*SendTextResp
 		CreatedAt: res.Timestamp,
 		ServerID:  res.ServerID,
 	}, nil
+}
+
+// typingLookupTimeout bounds the server query for a recipient's LID, so the
+// indicator cannot hold the message back.
+const typingLookupTimeout = 5 * time.Second
+
+// typingJID returns the address SendMessage uses on the wire for this chat.
+// whatsmeow replaces a phone number with its LID when sending a message, but
+// not when sending a chat presence.
+func typingJID(ctx context.Context, client *whatsmeow.Client, to types.JID) types.JID {
+	// Only a paired device has the LID store.
+	if client.Store == nil || client.Store.LIDs == nil {
+		return to
+	}
+	return lookupTypingJID(ctx, to, client.Store.LIDs, client.GetUserInfo)
+}
+
+// lookupTypingJID mirrors the LID lookup of SendMessage, including the server
+// query, which stores the mapping for the message that follows. When it fails
+// the phone number is kept: the indicator is best effort.
+func lookupTypingJID(ctx context.Context, to types.JID, lids store.LIDStore, userInfo func(context.Context, []types.JID) (map[types.JID]types.UserInfo, error)) types.JID {
+	if to.Server != types.DefaultUserServer {
+		return to
+	}
+	lid, err := lids.GetLIDForPN(ctx, to)
+	if err == nil && lid.IsEmpty() {
+		lookupCtx, cancel := context.WithTimeout(ctx, typingLookupTimeout)
+		defer cancel()
+		var info map[types.JID]types.UserInfo
+		info, err = userInfo(lookupCtx, []types.JID{to})
+		lid = info[to].LID
+	}
+	if err != nil {
+		zap.L().Warn("typingJID: failed to get the recipient LID", zap.Error(err))
+		return to
+	}
+	if lid.IsEmpty() {
+		return to
+	}
+	return lid
+}
+
+// sendTextTyping sends the indicator and waits. Presence is best effort; a
+// failure must not silently discard the requested delay, so a disconnected
+// instance only reports its error after the delay.
+func sendTextTyping(ctx context.Context, to types.JID, delay time.Duration, send func(context.Context, types.JID, types.ChatPresence, types.ChatPresenceMedia) error) error {
+	if !isNewsletter(to) {
+		if err := send(ctx, to, types.ChatPresenceComposing, types.ChatPresenceMediaText); err != nil {
+			zap.L().Error("Whatsmiau.ChatPresence", zap.Error(err))
+		}
+	}
+	if delay <= 0 {
+		return ctx.Err()
+	}
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
 }
 
 // attachLinkPreview builds the card for this call. The card of a previous call
