@@ -79,6 +79,7 @@ func (s *Message) SendText(ctx echo.Context) error {
 		MentionsEveryOne: request.MentionsEveryOne,
 		Mentioned:        request.Mentioned,
 		Question:         request.Question,
+		Delay:            time.Duration(request.Delay) * time.Millisecond,
 
 		LinkPreviewImage:       request.LinkPreviewImage,
 		LinkPreviewTitle:       request.LinkPreviewTitle,
@@ -87,16 +88,6 @@ func (s *Message) SendText(ctx echo.Context) error {
 	}
 
 	c := ctx.Request().Context()
-	if err := s.whatsmiau.ChatPresence(&whatsmiau.ChatPresenceRequest{
-		InstanceID: request.InstanceID,
-		RemoteJID:  jid,
-		Presence:   types.ChatPresenceComposing,
-	}); err != nil {
-		zap.L().Error("Whatsmiau.ChatPresence", zap.Error(err))
-	} else {
-		time.Sleep(time.Millisecond * time.Duration(request.Delay)) // TODO: create a more robust solution
-	}
-
 	res, err := s.whatsmiau.SendText(c, sendText)
 	if err != nil {
 		zap.L().Error("Whatsmiau.SendText failed", zap.Error(err))

@@ -30,7 +30,8 @@ type SendText struct {
 	MentionsEveryOne bool       `json:"mentionsEveryOne,omitempty"`
 	Mentioned        []string   `json:"mentioned,omitempty"`
 	// Question posts the text as a channel question, answered privately.
-	Question bool `json:"question,omitempty"`
+	Question bool          `json:"question,omitempty"`
+	Delay    time.Duration `json:"-"`
 
 	// Caller-supplied card metadata; when set, the page is not fetched.
 	LinkPreviewImage       string `json:"linkPreviewImage,omitempty"`
@@ -61,6 +62,9 @@ func (s *Whatsmiau) SendText(ctx context.Context, data *SendText) (*SendTextResp
 	resolved := s.resolveJID(ctx, client, *data.RemoteJID)
 	data.RemoteJID = &resolved
 	data.Quote = quoteForChat(resolved, data.Quote)
+	if err := sendTextTyping(ctx, resolved, data.Delay, client.SendChatPresence); err != nil {
+		return nil, err
+	}
 
 	if data.Question {
 		if err := requireNewsletter(resolved, "question"); err != nil {
@@ -93,6 +97,27 @@ func (s *Whatsmiau) SendText(ctx context.Context, data *SendText) (*SendTextResp
 		CreatedAt: res.Timestamp,
 		ServerID:  res.ServerID,
 	}, nil
+}
+
+// sendTextTyping uses the same resolved destination as the message. Presence
+// is best effort; a failure must not silently discard the requested delay.
+func sendTextTyping(ctx context.Context, to types.JID, delay time.Duration, send func(context.Context, types.JID, types.ChatPresence, types.ChatPresenceMedia) error) error {
+	if !isNewsletter(to) {
+		if err := send(ctx, to, types.ChatPresenceComposing, types.ChatPresenceMediaText); err != nil {
+			zap.L().Error("Whatsmiau.ChatPresence", zap.Error(err))
+		}
+	}
+	if delay <= 0 {
+		return ctx.Err()
+	}
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
 }
 
 // attachLinkPreview builds the card for this call. The card of a previous call
