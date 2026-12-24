@@ -222,7 +222,7 @@ func TestUnsupportedMessageTypesAreRejectedForChannels(t *testing.T) {
 func TestChatPresenceSkipsChannels(t *testing.T) {
 	s := newChannelTestService()
 	to := testNewsletterJID
-	if err := s.ChatPresence(&ChatPresenceRequest{InstanceID: "instance", RemoteJID: &to, Presence: types.ChatPresenceComposing}); err != nil {
+	if err := s.ChatPresence(context.Background(), &ChatPresenceRequest{InstanceID: "instance", RemoteJID: &to, Presence: types.ChatPresenceComposing}); err != nil {
 		t.Fatalf("expected presence to be skipped for a channel, got %v", err)
 	}
 }
