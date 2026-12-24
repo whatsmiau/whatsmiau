@@ -2,14 +2,17 @@ package whatsmiau
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"slices"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/store"
+	"go.mau.fi/whatsmeow/store/sqlstore"
 	"go.mau.fi/whatsmeow/types"
 )
 
@@ -85,6 +88,7 @@ func TestPresenceLookupIsBounded(t *testing.T) {
 					if elapsed := time.Since(start); elapsed != tc.limit {
 						t.Errorf("lookup took %s, want %s", elapsed, tc.limit)
 					}
+					synctest.Wait()
 					if got != testPN || len(lids.asked) != 1 {
 						t.Errorf("got %s after %d lookups, want %s after 1", got, len(lids.asked), testPN)
 					}
@@ -105,13 +109,129 @@ func TestChatPresenceResolvesEachCall(t *testing.T) {
 		request := &ChatPresenceRequest{InstanceID: "instance-1", Presence: types.ChatPresenceComposing}
 		for _, to := range []types.JID{first, second} {
 			request.RemoteJID = &to
-			_ = s.ChatPresence(context.Background(), request)
+			_ = s.ChatPresence(request)
+			synctest.Wait()
 		}
 		if want := []types.JID{first, second}; !slices.Equal(lids.asked, want) {
 			t.Fatalf("looked up %v, want %v", lids.asked, want)
 		}
 	})
 }
+
+// An earlier query holds the lock of the real LID store. Waiting for that lock
+// ignores the context, so the lookup must give up on its own.
+func TestPresenceLookupWithBusyLIDStore(t *testing.T) {
+	db, err := sql.Open("sqlite3", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	conn, err := db.Conn(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	lids := sqlstore.NewWithDB(db, "sqlite3", nil).LIDMap
+
+	holding, release := context.WithCancel(context.Background())
+	held := make(chan struct{})
+	go func() {
+		defer close(held)
+		_, _ = lids.GetLIDForPN(holding, testPN)
+	}()
+	for db.Stats().WaitCount == 0 {
+		time.Sleep(time.Millisecond)
+	}
+
+	s := lidMappedService(t)
+	client, _ := s.clients.Load("instance-1")
+	client.Store.LIDs = lids
+	const limit = 100 * time.Millisecond
+	var wg sync.WaitGroup
+	for range 2 * cap(typingLookupSlots) {
+		for _, lookup := range []func(context.Context, *whatsmeow.Client, types.JID) types.JID{s.presenceJID, typingJID} {
+			wg.Go(func() {
+				ctx, cancel := context.WithTimeout(context.Background(), limit)
+				defer cancel()
+				start := time.Now()
+				if got := lookup(ctx, client, testPN); got != testPN {
+					t.Errorf("got %s, want %s", got, testPN)
+				}
+				if elapsed := time.Since(start); elapsed > limit+time.Second {
+					t.Errorf("lookup took %s", elapsed)
+				}
+			})
+		}
+	}
+	wg.Wait()
+	if pending := len(typingLookupSlots); pending != cap(typingLookupSlots) {
+		t.Errorf("%d lookups pending, want %d", pending, cap(typingLookupSlots))
+	}
+
+	// Once the lock is free the abandoned lookups end.
+	release()
+	<-held
+	for deadline := time.Now().Add(10 * time.Second); len(typingLookupSlots) > 0; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("%d lookups still pending", len(typingLookupSlots))
+		}
+	}
+}
+
+func TestBoundedLookupSurvivesPanic(t *testing.T) {
+	got := boundedLookup(context.Background(), testPN, func(context.Context) types.JID { panic("test") })
+	if got != testPN || len(typingLookupSlots) != 0 {
+		t.Fatalf("got %s with %d slots taken", got, len(typingLookupSlots))
+	}
+}
+
+type countingLIDStore struct {
+	mappedLIDStore
+	asked []types.JID
+}
+
+func (l *countingLIDStore) GetLIDForPN(ctx context.Context, pn types.JID) (types.JID, error) {
+	l.asked = append(l.asked, pn)
+	return l.mappedLIDStore.GetLIDForPN(ctx, pn)
+}
+
+// Each address is read from the store once.
+func TestPresenceLookupReadsStoreOnce(t *testing.T) {
+	other := types.NewJID("14155550100", types.DefaultUserServer)
+	fetched := types.NewJID("987654321098765", types.HiddenUserServer)
+	for _, tc := range []struct {
+		name               string
+		to, resolved, want types.JID
+		asked              []types.JID
+		queries            int
+	}{
+		{name: "stored LID", to: testPN, want: testLID, asked: []types.JID{testPN}},
+		{name: "number unchanged", to: other, resolved: other, want: fetched, asked: []types.JID{other}, queries: 1},
+		{name: "other number with stored LID", to: other, resolved: testPN, want: testLID, asked: []types.JID{other, testPN}},
+		{name: "resolved to a LID", to: other, resolved: testLID, want: testLID, asked: []types.JID{other}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			lids := &countingLIDStore{mappedLIDStore: mappedLIDStore{&store.NoopStore{}}}
+			queries := 0
+			got := lookupPresenceJID(context.Background(), tc.to, lids, func(context.Context, types.JID) types.JID {
+				if tc.resolved.IsEmpty() {
+					t.Error("a stored LID needs no resolution")
+				}
+				return tc.resolved
+			}, func(_ context.Context, jids []types.JID) (map[types.JID]types.UserInfo, error) {
+				queries++
+				return map[types.JID]types.UserInfo{jids[0]: {LID: fetched}}, nil
+			})
+			if got != tc.want || queries != tc.queries || !slices.Equal(lids.asked, tc.asked) {
+				t.Fatalf("got %s, %d queries, reads %v; want %s, %d, %v", got, queries, lids.asked, tc.want, tc.queries, tc.asked)
+			}
+		})
+	}
+}
+
+// ChatPresence without a context is public API.
+var _ func(*Whatsmiau, *ChatPresenceRequest) error = (*Whatsmiau).ChatPresence
 
 func TestSendPresencePause(t *testing.T) {
 	type sent struct {

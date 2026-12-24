@@ -114,31 +114,73 @@ func (s *Whatsmiau) SendText(ctx context.Context, data *SendText) (*SendTextResp
 // indicator cannot hold the message back.
 const typingLookupTimeout = 5 * time.Second
 
+var typingLookupSlots = make(chan struct{}, 256)
+
+func boundedLookup(ctx context.Context, fallback types.JID, lookup func(context.Context) types.JID) types.JID {
+	ctx, cancel := context.WithTimeout(ctx, typingLookupTimeout)
+	defer cancel()
+	select {
+	case typingLookupSlots <- struct{}{}:
+	case <-ctx.Done():
+		return fallback
+	}
+	result := make(chan types.JID, 1)
+	go func() {
+		found := fallback
+		defer func() {
+			// Outside the request goroutine a panic would stop the process.
+			if r := recover(); r != nil {
+				zap.L().Error("recipient LID lookup panicked", zap.Any("panic", r), zap.Stack("stack"))
+			}
+			<-typingLookupSlots
+			result <- found
+		}()
+		found = lookup(ctx)
+	}()
+	select {
+	case found := <-result:
+		if ctx.Err() == nil {
+			return found
+		}
+	case <-ctx.Done():
+	}
+	return fallback
+}
+
+type userInfoFunc func(context.Context, []types.JID) (map[types.JID]types.UserInfo, error)
+
 // typingJID returns the address SendMessage uses on the wire for this chat.
 // whatsmeow replaces a phone number with its LID when sending a message, but
 // not when sending a chat presence.
 func typingJID(ctx context.Context, client *whatsmeow.Client, to types.JID) types.JID {
 	// Only a paired device has the LID store.
-	if client.Store == nil || client.Store.LIDs == nil {
+	if to.Server != types.DefaultUserServer || client.Store == nil || client.Store.LIDs == nil {
 		return to
 	}
-	return lookupTypingJID(ctx, to, client.Store.LIDs, client.GetUserInfo)
+	lids := client.Store.LIDs
+	return boundedLookup(ctx, to, func(ctx context.Context) types.JID {
+		return lookupTypingJID(ctx, to, lids, client.GetUserInfo)
+	})
 }
 
 // lookupTypingJID mirrors the LID lookup of SendMessage, including the server
 // query, which stores the mapping for the message that follows. When it fails
 // the phone number is kept: the indicator is best effort.
-func lookupTypingJID(ctx context.Context, to types.JID, lids store.LIDStore, userInfo func(context.Context, []types.JID) (map[types.JID]types.UserInfo, error)) types.JID {
+func lookupTypingJID(ctx context.Context, to types.JID, lids store.LIDStore, userInfo userInfoFunc) types.JID {
 	if to.Server != types.DefaultUserServer {
 		return to
 	}
-	ctx, cancel := context.WithTimeout(ctx, typingLookupTimeout)
-	defer cancel()
 	lid, err := lids.GetLIDForPN(ctx, to)
+	return finishTypingLookup(ctx, to, lid, err, userInfo)
+}
+
+func finishTypingLookup(ctx context.Context, to, lid types.JID, err error, userInfo userInfoFunc) types.JID {
 	if err == nil && lid.IsEmpty() {
-		var info map[types.JID]types.UserInfo
-		info, err = userInfo(ctx, []types.JID{to})
-		lid = info[to].LID
+		if err = ctx.Err(); err == nil {
+			var info map[types.JID]types.UserInfo
+			info, err = userInfo(ctx, []types.JID{to})
+			lid = info[to].LID
+		}
 	}
 	if err != nil {
 		zap.L().Warn("typingJID: failed to get the recipient LID", zap.Error(err))

@@ -70,10 +70,7 @@ func TestTypingJIDMatchesMessageDestination(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			queries := 0
-			got := lookupTypingJID(context.Background(), tc.to, mappedLIDStore{&store.NoopStore{}}, func(ctx context.Context, _ []types.JID) (map[types.JID]types.UserInfo, error) {
-				if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > typingLookupTimeout {
-					t.Error("the LID query must be bounded")
-				}
+			got := lookupTypingJID(context.Background(), tc.to, mappedLIDStore{&store.NoopStore{}}, func(context.Context, []types.JID) (map[types.JID]types.UserInfo, error) {
 				queries++
 				return tc.info, tc.err
 			})

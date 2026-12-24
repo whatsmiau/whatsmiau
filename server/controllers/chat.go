@@ -180,7 +180,7 @@ func (s *Chat) SendChatPresence(ctx echo.Context) error {
 		presenceType = types.ChatPresenceMediaAudio
 	}
 
-	if err := s.whatsmiau.ChatPresence(ctx.Request().Context(), &whatsmiau.ChatPresenceRequest{
+	if err := s.whatsmiau.ChatPresenceContext(ctx.Request().Context(), &whatsmiau.ChatPresenceRequest{
 		InstanceID: request.InstanceID,
 		RemoteJID:  number,
 		Presence:   presence,

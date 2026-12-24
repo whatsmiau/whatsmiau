@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"go.mau.fi/whatsmeow"
+	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/types"
 	"go.uber.org/zap"
 	"golang.org/x/net/context"
@@ -56,9 +57,14 @@ type ChatPresenceRequest struct {
 	PauseAfter time.Duration `json:"-"`
 }
 
-// ChatPresence sends the indicator to the address a message to the same
+// ChatPresence is ChatPresenceContext for callers without a context.
+func (s *Whatsmiau) ChatPresence(data *ChatPresenceRequest) error {
+	return s.ChatPresenceContext(context.Background(), data)
+}
+
+// ChatPresenceContext sends the indicator to the address a message to the same
 // recipient would use.
-func (s *Whatsmiau) ChatPresence(ctx context.Context, data *ChatPresenceRequest) error {
+func (s *Whatsmiau) ChatPresenceContext(ctx context.Context, data *ChatPresenceRequest) error {
 	client, ok := s.clients.Load(data.InstanceID)
 	if !ok {
 		return whatsmeow.ErrClientIsNil
@@ -96,20 +102,28 @@ func sendPresence(ctx context.Context, to types.JID, data *ChatPresenceRequest, 
 }
 
 func (s *Whatsmiau) presenceJID(ctx context.Context, client *whatsmeow.Client, to types.JID) types.JID {
-	ctx, cancel := context.WithTimeout(ctx, typingLookupTimeout)
-	defer cancel()
-	if to.Server == types.DefaultUserServer && client.Store != nil && client.Store.LIDs != nil {
-		if lid, err := client.Store.LIDs.GetLIDForPN(ctx, to); err == nil && !lid.IsEmpty() {
-			return lid
+	if to.Server != types.DefaultUserServer || client.Store == nil || client.Store.LIDs == nil {
+		return to
+	}
+	lids := client.Store.LIDs
+	return boundedLookup(ctx, to, func(ctx context.Context) types.JID {
+		return lookupPresenceJID(ctx, to, lids, func(ctx context.Context, jid types.JID) types.JID {
+			return s.resolveJID(ctx, client, jid)
+		}, client.GetUserInfo)
+	})
+}
+
+func lookupPresenceJID(ctx context.Context, to types.JID, lids store.LIDStore, resolve func(context.Context, types.JID) types.JID, userInfo userInfoFunc) types.JID {
+	if to.Server != types.DefaultUserServer {
+		return to
+	}
+	lid, err := lids.GetLIDForPN(ctx, to)
+	if err == nil && lid.IsEmpty() && ctx.Err() == nil {
+		if resolved := resolve(ctx, to); resolved != to {
+			return lookupTypingJID(ctx, resolved, lids, userInfo)
 		}
 	}
-	if ctx.Err() == nil {
-		to = s.resolveJID(ctx, client, to)
-	}
-	if ctx.Err() == nil {
-		to = typingJID(ctx, client, to)
-	}
-	return to
+	return finishTypingLookup(ctx, to, lid, err, userInfo)
 }
 
 type NumberExistsRequest struct {
