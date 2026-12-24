@@ -110,7 +110,7 @@ func (s *Whatsmiau) SendText(ctx context.Context, data *SendText) (*SendTextResp
 	}, nil
 }
 
-// typingLookupTimeout bounds the server query for a recipient's LID, so the
+// typingLookupTimeout bounds the lookup of a recipient's LID, so the
 // indicator cannot hold the message back.
 const typingLookupTimeout = 5 * time.Second
 
@@ -132,12 +132,12 @@ func lookupTypingJID(ctx context.Context, to types.JID, lids store.LIDStore, use
 	if to.Server != types.DefaultUserServer {
 		return to
 	}
+	ctx, cancel := context.WithTimeout(ctx, typingLookupTimeout)
+	defer cancel()
 	lid, err := lids.GetLIDForPN(ctx, to)
 	if err == nil && lid.IsEmpty() {
-		lookupCtx, cancel := context.WithTimeout(ctx, typingLookupTimeout)
-		defer cancel()
 		var info map[types.JID]types.UserInfo
-		info, err = userInfo(lookupCtx, []types.JID{to})
+		info, err = userInfo(ctx, []types.JID{to})
 		lid = info[to].LID
 	}
 	if err != nil {

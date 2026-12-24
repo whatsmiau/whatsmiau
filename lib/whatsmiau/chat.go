@@ -52,9 +52,8 @@ type ChatPresenceRequest struct {
 	Presence   types.ChatPresence      `json:"presence"`
 	Media      types.ChatPresenceMedia `json:"media"`
 
-	// sentTo is the address of the first call. Later calls with the same
-	// request, such as the pause, reuse it even if that lookup had failed.
-	sentTo *types.JID
+	// PauseAfter, when positive, clears the indicator after this long.
+	PauseAfter time.Duration `json:"-"`
 }
 
 // ChatPresence sends the indicator to the address a message to the same
@@ -71,22 +70,46 @@ func (s *Whatsmiau) ChatPresence(ctx context.Context, data *ChatPresenceRequest)
 		return nil
 	}
 
-	if data.sentTo == nil {
-		to := s.presenceJID(ctx, client, *data.RemoteJID)
-		data.sentTo = &to
+	instanceID := data.InstanceID
+	return sendPresence(ctx, s.presenceJID(ctx, client, *data.RemoteJID), data, func(ctx context.Context, to types.JID, state types.ChatPresence, media types.ChatPresenceMedia) error {
+		// The client may have been replaced by the time of the pause.
+		client, ok := s.clients.Load(instanceID)
+		if !ok {
+			return whatsmeow.ErrClientIsNil
+		}
+		return client.SendChatPresence(ctx, to, state, media)
+	})
+}
+
+func sendPresence(ctx context.Context, to types.JID, data *ChatPresenceRequest, send func(context.Context, types.JID, types.ChatPresence, types.ChatPresenceMedia) error) error {
+	if err := send(ctx, to, data.Presence, data.Media); err != nil {
+		return err
 	}
-	return client.SendChatPresence(ctx, *data.sentTo, data.Presence, data.Media)
+	if data.PauseAfter > 0 {
+		time.AfterFunc(data.PauseAfter, func() {
+			if err := send(context.Background(), to, types.ChatPresencePaused, types.ChatPresenceMediaText); err != nil {
+				zap.L().Error("failed to pause chat presence", zap.Error(err))
+			}
+		})
+	}
+	return nil
 }
 
 func (s *Whatsmiau) presenceJID(ctx context.Context, client *whatsmeow.Client, to types.JID) types.JID {
+	ctx, cancel := context.WithTimeout(ctx, typingLookupTimeout)
+	defer cancel()
 	if to.Server == types.DefaultUserServer && client.Store != nil && client.Store.LIDs != nil {
 		if lid, err := client.Store.LIDs.GetLIDForPN(ctx, to); err == nil && !lid.IsEmpty() {
 			return lid
 		}
 	}
-	ctx, cancel := context.WithTimeout(ctx, typingLookupTimeout)
-	defer cancel()
-	return typingJID(ctx, client, s.resolveJID(ctx, client, to))
+	if ctx.Err() == nil {
+		to = s.resolveJID(ctx, client, to)
+	}
+	if ctx.Err() == nil {
+		to = typingJID(ctx, client, to)
+	}
+	return to
 }
 
 type NumberExistsRequest struct {
