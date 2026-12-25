@@ -9,12 +9,15 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/alicebob/miniredis/v2"
+	"github.com/go-redis/redis/v8"
 	"github.com/labstack/echo/v4"
 	"github.com/puzpuzpuz/xsync/v4"
 	"github.com/verbeux-ai/whatsmiau/env"
 	"github.com/verbeux-ai/whatsmiau/interfaces"
 	"github.com/verbeux-ai/whatsmiau/lib/whatsmiau"
 	"github.com/verbeux-ai/whatsmiau/models"
+	"github.com/verbeux-ai/whatsmiau/repositories/instances"
 	"github.com/verbeux-ai/whatsmiau/server/dto"
 	"github.com/verbeux-ai/whatsmiau/server/middleware"
 	goWhatsmeow "go.mau.fi/whatsmeow"
@@ -297,6 +300,56 @@ func TestListInstancesHidesWebhookHeaders(t *testing.T) {
 
 func boolPtr(value bool) *bool {
 	return &value
+}
+
+func TestInstanceRefusesBothGroupOptions(t *testing.T) {
+	client := redis.NewClient(&redis.Options{Addr: miniredis.RunT(t).Addr()})
+	t.Cleanup(func() { _ = client.Close() })
+	repo := instances.NewRedis(client)
+	app := echo.New()
+	app.POST("/v1/instance/create", NewInstances(repo, nil).Create)
+	create := func(body string) int {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/v1/instance/create", strings.NewReader(body))
+		req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+		app.ServeHTTP(rec, req)
+		return rec.Code
+	}
+	if got := create(`{"instanceName":"inst","groupsIgnore":true,"groupsOnly":true}`); got != http.StatusBadRequest {
+		t.Fatalf("create with both = %d", got)
+	}
+	if got := create(`{"instanceName":"inst","groupsOnly":true}`); got != http.StatusCreated {
+		t.Fatalf("create = %d", got)
+	}
+	for _, step := range []struct {
+		body string
+		want int
+	}{
+		{`{"groupsIgnore":true,"groupsOnly":true}`, http.StatusBadRequest},
+		{`{"groupsIgnore":true}`, http.StatusBadRequest},
+		{`{"readMessages":true}`, http.StatusCreated},
+		{`{"groupsIgnore":true,"groupsOnly":false}`, http.StatusCreated},
+		{`{"groupsOnly":true}`, http.StatusBadRequest},
+	} {
+		if rec := serveInstanceUpdate(t, repo, step.body); rec.Code != step.want {
+			t.Fatalf("%s = %d (%s), want %d", step.body, rec.Code, rec.Body.String(), step.want)
+		}
+	}
+}
+
+func TestUpdateInstanceSetsGroupsOnly(t *testing.T) {
+	repo := newInMemoryInstanceRepo(models.Instance{ID: "inst"})
+	for _, step := range []struct {
+		body string
+		want bool
+	}{{`{"groupsOnly":true}`, true}, {`{"readMessages":true}`, true}, {`{"groupsOnly":false}`, false}} {
+		if rec := serveInstanceUpdate(t, repo, step.body); rec.Code != http.StatusCreated {
+			t.Fatalf("%s: status = %d (%s)", step.body, rec.Code, rec.Body.String())
+		}
+		if got := repo.byID["inst"].GroupsOnly; got == nil || *got != step.want {
+			t.Fatalf("%s: groupsOnly = %v, want %v", step.body, got, step.want)
+		}
+	}
 }
 
 func TestUpdateInstancePreservesStoredBase64(t *testing.T) {

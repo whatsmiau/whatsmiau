@@ -78,6 +78,9 @@ func (r *inMemoryInstanceRepo) Update(_ context.Context, id string, toUpdate *mo
 	if toUpdate.Webhook.Events != nil {
 		stored.Webhook.Events = toUpdate.Webhook.Events
 	}
+	if toUpdate.GroupsOnly != nil {
+		stored.GroupsOnly = toUpdate.GroupsOnly
+	}
 	r.byID[id] = stored
 	return &stored, nil
 }

@@ -57,7 +57,7 @@ func newsletterPostKey(chat types.JID, serverID types.MessageServerID) string {
 }
 
 func (s *Whatsmiau) handleNewsletterLiveUpdate(id string, instance *models.Instance, e *events.NewsletterLiveUpdate, eventMap map[webhookConfigEvent]bool) {
-	if !eventMap[webhookConfigMessagesUpsert] {
+	if !eventMap[webhookConfigMessagesUpsert] || outsideGroupsOnly(instance, e.JID) {
 		return
 	}
 	client, ok := s.clients.Load(id)
