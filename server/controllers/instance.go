@@ -89,6 +89,9 @@ func (s *Instance) Create(ctx echo.Context) error {
 
 	c := ctx.Request().Context()
 	if err := s.repo.Create(c, request.Instance); err != nil {
+		if errors.Is(err, instances.ErrGroupOptionsConflict) {
+			return utils.HTTPFail(ctx, http.StatusBadRequest, err, err.Error())
+		}
 		zap.L().Error("failed to create instance", zap.Error(err))
 		return utils.HTTPFail(ctx, http.StatusInternalServerError, err, "failed to create instance")
 	}
@@ -157,6 +160,9 @@ func (s *Instance) Update(ctx echo.Context) error {
 	if request.GroupsIgnore != nil {
 		toUpdate.GroupsIgnore = request.GroupsIgnore
 	}
+	if request.GroupsOnly != nil {
+		toUpdate.GroupsOnly = request.GroupsOnly
+	}
 	if request.SaveMedia != nil {
 		toUpdate.SaveMedia = request.SaveMedia
 	}
@@ -192,6 +198,9 @@ func (s *Instance) Update(ctx echo.Context) error {
 	if err != nil {
 		if errors.Is(err, instances.ErrorNotFound) {
 			return utils.HTTPFail(ctx, http.StatusNotFound, err, "instance not found")
+		}
+		if errors.Is(err, instances.ErrGroupOptionsConflict) {
+			return utils.HTTPFail(ctx, http.StatusBadRequest, err, err.Error())
 		}
 		zap.L().Error("failed to create instance", zap.Error(err))
 		return utils.HTTPFail(ctx, http.StatusInternalServerError, err, "failed to update instance")

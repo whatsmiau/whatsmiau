@@ -8946,6 +8946,9 @@ const docTemplate = `{
                 "groupsIgnore": {
                     "type": "boolean"
                 },
+                "groupsOnly": {
+                    "type": "boolean"
+                },
                 "id": {
                     "type": "string"
                 },
@@ -9095,6 +9098,9 @@ const docTemplate = `{
                 "groupsIgnore": {
                     "type": "boolean"
                 },
+                "groupsOnly": {
+                    "type": "boolean"
+                },
                 "id": {
                     "type": "string"
                 },
@@ -9149,6 +9155,9 @@ const docTemplate = `{
                     "type": "boolean"
                 },
                 "groupsIgnore": {
+                    "type": "boolean"
+                },
+                "groupsOnly": {
                     "type": "boolean"
                 },
                 "id": {
@@ -9471,6 +9480,9 @@ const docTemplate = `{
                     "type": "boolean"
                 },
                 "groupsIgnore": {
+                    "type": "boolean"
+                },
+                "groupsOnly": {
                     "type": "boolean"
                 },
                 "id": {
@@ -10976,6 +10988,9 @@ const docTemplate = `{
                 "groupsIgnore": {
                     "type": "boolean"
                 },
+                "groupsOnly": {
+                    "type": "boolean"
+                },
                 "msgCall": {
                     "type": "string"
                 },
@@ -11032,6 +11047,9 @@ const docTemplate = `{
                     "type": "boolean"
                 },
                 "groupsIgnore": {
+                    "type": "boolean"
+                },
+                "groupsOnly": {
                     "type": "boolean"
                 },
                 "id": {

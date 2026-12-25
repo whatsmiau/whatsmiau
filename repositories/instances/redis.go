@@ -18,6 +18,7 @@ var _ interfaces.InstanceExistenceRepository = (*RedisInstance)(nil)
 
 var ErrorNotFound = errors.New("not found")
 var ErrorAlreadyExists = errors.New("instance already exists")
+var ErrGroupOptionsConflict = errors.New("groupsIgnore and groupsOnly cannot be enabled together")
 
 type RedisInstance struct {
 	db *redis.Client
@@ -36,6 +37,9 @@ func NewRedis(client *redis.Client) *RedisInstance {
 func (s *RedisInstance) Create(ctx context.Context, instance *models.Instance) error {
 	if instance.ID == "" {
 		return ErrInstanceIDEmpty
+	}
+	if instance.GroupOptionsConflict() {
+		return ErrGroupOptionsConflict
 	}
 
 	data, err := json.Marshal(instance)
@@ -88,6 +92,15 @@ func (s *RedisInstance) Update(ctx context.Context, id string, toUpdate *models.
 
 	if toUpdate.GroupsIgnore != nil {
 		oldInstance.GroupsIgnore = toUpdate.GroupsIgnore
+	}
+
+	if toUpdate.GroupsOnly != nil {
+		oldInstance.GroupsOnly = toUpdate.GroupsOnly
+	}
+
+	// Checked on the merged value: a partial update may bring only one of them.
+	if (toUpdate.GroupsIgnore != nil || toUpdate.GroupsOnly != nil) && oldInstance.GroupOptionsConflict() {
+		return nil, ErrGroupOptionsConflict
 	}
 
 	if toUpdate.SaveMedia != nil {

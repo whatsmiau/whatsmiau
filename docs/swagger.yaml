@@ -149,6 +149,8 @@ definitions:
         type: boolean
       groupsIgnore:
         type: boolean
+      groupsOnly:
+        type: boolean
       id:
         type: string
       message:
@@ -253,6 +255,8 @@ definitions:
         type: boolean
       groupsIgnore:
         type: boolean
+      groupsOnly:
+        type: boolean
       id:
         type: string
       instanceName:
@@ -289,6 +293,8 @@ definitions:
       alwaysOnline:
         type: boolean
       groupsIgnore:
+        type: boolean
+      groupsOnly:
         type: boolean
       id:
         type: string
@@ -511,6 +517,8 @@ definitions:
       alwaysOnline:
         type: boolean
       groupsIgnore:
+        type: boolean
+      groupsOnly:
         type: boolean
       id:
         type: string
@@ -1555,6 +1563,8 @@ definitions:
         type: boolean
       groupsIgnore:
         type: boolean
+      groupsOnly:
+        type: boolean
       msgCall:
         type: string
       proxyHost:
@@ -1592,6 +1602,8 @@ definitions:
       alwaysOnline:
         type: boolean
       groupsIgnore:
+        type: boolean
+      groupsOnly:
         type: boolean
       id:
         type: string

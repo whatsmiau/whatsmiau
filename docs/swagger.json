@@ -217,6 +217,9 @@
                 "groupsIgnore": {
                     "type": "boolean"
                 },
+                "groupsOnly": {
+                    "type": "boolean"
+                },
                 "id": {
                     "type": "string"
                 },
@@ -366,6 +369,9 @@
                 "groupsIgnore": {
                     "type": "boolean"
                 },
+                "groupsOnly": {
+                    "type": "boolean"
+                },
                 "id": {
                     "type": "string"
                 },
@@ -420,6 +426,9 @@
                     "type": "boolean"
                 },
                 "groupsIgnore": {
+                    "type": "boolean"
+                },
+                "groupsOnly": {
                     "type": "boolean"
                 },
                 "id": {
@@ -742,6 +751,9 @@
                     "type": "boolean"
                 },
                 "groupsIgnore": {
+                    "type": "boolean"
+                },
+                "groupsOnly": {
                     "type": "boolean"
                 },
                 "id": {
@@ -2247,6 +2259,9 @@
                 "groupsIgnore": {
                     "type": "boolean"
                 },
+                "groupsOnly": {
+                    "type": "boolean"
+                },
                 "msgCall": {
                     "type": "string"
                 },
@@ -2303,6 +2318,9 @@
                     "type": "boolean"
                 },
                 "groupsIgnore": {
+                    "type": "boolean"
+                },
+                "groupsOnly": {
                     "type": "boolean"
                 },
                 "id": {

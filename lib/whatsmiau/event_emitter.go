@@ -240,6 +240,7 @@ func (s *Whatsmiau) Handle(id string) whatsmeow.EventHandler {
 func (s *Whatsmiau) handleClient(id string, source *whatsmeow.Client) whatsmeow.EventHandler {
 	return func(evt any) {
 		s.handlerSemaphore <- struct{}{}
+		s.rememberGroupCall(id, evt)
 		go func() {
 			defer func() {
 				if r := recover(); r != nil {
@@ -437,7 +438,7 @@ func (s *Whatsmiau) handleMessageEvent(id string, instance *models.Instance, e *
 		return
 	}
 
-	if canIgnoreMessage(e) || canIgnoreGroup(e, instance) {
+	if canIgnoreMessage(e) || canIgnoreGroup(e, instance) || outsideGroupsOnly(instance, e.Info.Chat) {
 		return
 	}
 
@@ -493,7 +494,7 @@ func (s *Whatsmiau) handleMessageDeleteEvent(id string, instance *models.Instanc
 		return
 	}
 
-	if e.Info.Chat == types.StatusBroadcastJID || canIgnoreGroup(e, instance) {
+	if e.Info.Chat == types.StatusBroadcastJID || canIgnoreGroup(e, instance) || outsideGroupsOnly(instance, e.Info.Chat) {
 		return
 	}
 
@@ -582,7 +583,7 @@ func (s *Whatsmiau) handleMessageEditEvent(id string, instance *models.Instance,
 		return
 	}
 
-	if canIgnoreGroup(e, instance) {
+	if canIgnoreGroup(e, instance) || outsideGroupsOnly(instance, e.Info.Chat) {
 		return
 	}
 
@@ -645,7 +646,7 @@ func (s *Whatsmiau) handleReceiptEvent(id string, instance *models.Instance, e *
 		return
 	}
 
-	if canIgnoreGroup(e, instance) {
+	if canIgnoreGroup(e, instance) || outsideGroupsOnly(instance, e.Chat) {
 		return
 	}
 
@@ -671,6 +672,10 @@ func (s *Whatsmiau) handleBusinessNameEvent(id string, instance *models.Instance
 		return
 	}
 
+	if outsideGroupsOnly(instance, e.JID) {
+		return
+	}
+
 	data := s.convertBusinessName(id, e)
 	if data == nil {
 		zap.L().Error("failed to convert business name", zap.String("id", id), zap.String("type", fmt.Sprintf("%T", e)), zap.Any("raw", e))
@@ -692,7 +697,7 @@ func (s *Whatsmiau) handleContactEvent(id string, instance *models.Instance, e *
 		return
 	}
 
-	if canIgnoreGroup(e, instance) {
+	if canIgnoreGroup(e, instance) || outsideGroupsOnly(instance, e.JID) {
 		return
 	}
 
@@ -714,6 +719,10 @@ func (s *Whatsmiau) handleContactEvent(id string, instance *models.Instance, e *
 
 func (s *Whatsmiau) handlePictureEvent(id string, instance *models.Instance, e *events.Picture, eventMap map[webhookConfigEvent]bool) {
 	if !eventMap[webhookConfigContactsUpsert] {
+		return
+	}
+
+	if outsideGroupsOnly(instance, e.JID) {
 		return
 	}
 
@@ -747,9 +756,14 @@ func (s *Whatsmiau) handleHistorySyncEvent(id string, instance *models.Instance,
 	progress := e.Data.GetProgress()
 	isLatest := progress >= 100
 
+	pushnames, conversations := e.Data.GetPushnames(), e.Data.GetConversations()
+	if groupsOnly(instance) {
+		pushnames, conversations = nil, groupConversations(conversations)
+	}
+
 	if instance.SyncFullHistory && eventMap[webhookConfigMessagesSet] {
 		var messages []WookMessageData
-		for _, conv := range e.Data.Conversations {
+		for _, conv := range conversations {
 			for _, msg := range conv.GetMessages() {
 				if msg.Message == nil || msg.Message.Message == nil {
 					continue
@@ -790,7 +804,7 @@ func (s *Whatsmiau) handleHistorySyncEvent(id string, instance *models.Instance,
 		return
 	}
 
-	data := s.convertContactHistorySync(id, e.Data.GetPushnames(), e.Data.Conversations)
+	data := s.convertContactHistorySync(id, pushnames, conversations)
 	if data == nil {
 		return
 	}
@@ -803,6 +817,16 @@ func (s *Whatsmiau) handleHistorySyncEvent(id string, instance *models.Instance,
 	}
 
 	s.emit(wookData, instance.Webhook)
+}
+
+func groupConversations(conversations []*waHistorySync.Conversation) []*waHistorySync.Conversation {
+	var groups []*waHistorySync.Conversation
+	for _, conversation := range conversations {
+		if strings.HasSuffix(conversation.GetID(), "@"+types.GroupServer) {
+			groups = append(groups, conversation)
+		}
+	}
+	return groups
 }
 
 func cleanHistorySyncState(id string) {
@@ -975,7 +999,7 @@ func (s *Whatsmiau) handlePushNameEvent(id string, instance *models.Instance, e 
 		return
 	}
 
-	if canIgnoreGroup(e, instance) {
+	if canIgnoreGroup(e, instance) || outsideGroupsOnly(instance, e.JID) {
 		return
 	}
 

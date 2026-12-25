@@ -204,6 +204,57 @@ func TestUpdateOnlyTouchesSaveMediaWhenProvided(t *testing.T) {
 	}
 }
 
+func TestGroupOptionsCannotBeEnabledTogether(t *testing.T) {
+	repo, _, _ := newTestRepository(t)
+	ctx := context.Background()
+	on, off := true, false
+	if err := repo.Create(ctx, &models.Instance{ID: "both", GroupsIgnore: &on, GroupsOnly: &on}); !errors.Is(err, ErrGroupOptionsConflict) {
+		t.Fatalf("create = %v, want a conflict", err)
+	}
+	if err := repo.Create(ctx, &models.Instance{ID: "one", GroupsOnly: &on}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.Update(ctx, "one", &models.Instance{GroupsIgnore: &on}); !errors.Is(err, ErrGroupOptionsConflict) {
+		t.Fatalf("partial update = %v, want a conflict", err)
+	}
+	stored, err := repo.List(ctx, "one")
+	if err != nil || len(stored) != 1 || stored[0].GroupsIgnore != nil || !*stored[0].GroupsOnly {
+		t.Fatalf("a refused update changed the instance: %+v %v", stored, err)
+	}
+	updated, err := repo.Update(ctx, "one", &models.Instance{GroupsIgnore: &on, GroupsOnly: &off})
+	if err != nil || !*updated.GroupsIgnore || *updated.GroupsOnly {
+		t.Fatalf("swap = %+v %v", updated, err)
+	}
+}
+
+func TestUpdateOnlyTouchesGroupsOnlyWhenProvided(t *testing.T) {
+	repo, _, _ := newTestRepository(t)
+	ctx := context.Background()
+	enabled, disabled := true, false
+	if err := repo.Create(ctx, &models.Instance{ID: "groups"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range []struct {
+		update models.Instance
+		want   bool
+	}{
+		{models.Instance{GroupsOnly: &enabled}, true},
+		{models.Instance{GroupsIgnore: &disabled}, true},
+		{models.Instance{GroupsOnly: &disabled}, false},
+	} {
+		if _, err := repo.Update(ctx, "groups", &step.update); err != nil {
+			t.Fatal(err)
+		}
+		stored, err := repo.List(ctx, "groups")
+		if err != nil || len(stored) != 1 {
+			t.Fatalf("list: %v %v", stored, err)
+		}
+		if got := stored[0].GroupsOnly; got == nil || *got != step.want {
+			t.Fatalf("groupsOnly = %v, want %v", got, step.want)
+		}
+	}
+}
+
 // TestUpdateReplacesWebhookHeadersWhenProvided guards the full-set semantics of
 // the headers map: supplying headers replaces the stored set (so an empty map
 // clears them) and omitting the field keeps whatever was stored.
