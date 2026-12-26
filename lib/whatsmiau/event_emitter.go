@@ -54,6 +54,33 @@ func (s *Whatsmiau) getInstance(id string) *models.Instance {
 	return &res[0]
 }
 
+// instanceRead is a read of the settings in progress; crossed tells that they
+// were invalidated since it started.
+type instanceRead struct{ crossed bool }
+
+func (s *Whatsmiau) startInstanceRead(id string) *instanceRead {
+	s.instanceCacheMu.Lock()
+	defer s.instanceCacheMu.Unlock()
+	if s.instanceReads == nil {
+		s.instanceReads = make(map[string]map[*instanceRead]struct{})
+	}
+	if s.instanceReads[id] == nil {
+		s.instanceReads[id] = make(map[*instanceRead]struct{})
+	}
+	read := &instanceRead{}
+	s.instanceReads[id][read] = struct{}{}
+	return read
+}
+
+func (s *Whatsmiau) endInstanceRead(id string, read *instanceRead) {
+	s.instanceCacheMu.Lock()
+	defer s.instanceCacheMu.Unlock()
+	delete(s.instanceReads[id], read)
+	if len(s.instanceReads[id]) == 0 {
+		delete(s.instanceReads, id)
+	}
+}
+
 func (s *Whatsmiau) getInstanceCached(id string) *models.Instance {
 	instanceCached, ok := s.instanceCache.Load(id)
 	if ok {
@@ -63,18 +90,37 @@ func (s *Whatsmiau) getInstanceCached(id string) *models.Instance {
 	ctx, c := context.WithTimeout(context.Background(), time.Second*5)
 	defer c()
 
-	res, err := s.repo.List(ctx, id)
-	if err != nil {
-		zap.L().Error("failed to get instanceCached by instance", zap.Error(err))
-		return nil
+	read := s.startInstanceRead(id)
+	defer s.endInstanceRead(id, read)
+
+	// A read that crossed an update may bring the old settings, so it is
+	// repeated, until ctx expires.
+	var res []models.Instance
+	for cached := false; !cached; {
+		s.instanceCacheMu.Lock()
+		read.crossed = false
+		s.instanceCacheMu.Unlock()
+
+		var err error
+		res, err = s.repo.List(ctx, id)
+		if err != nil {
+			zap.L().Error("failed to get instanceCached by instance", zap.Error(err))
+			return nil
+		}
+
+		if len(res) == 0 {
+			zap.L().Warn("no instanceCached found by instance", zap.String("instance", id))
+			return nil
+		}
+
+		s.instanceCacheMu.Lock()
+		if !read.crossed {
+			s.instanceCache.Store(id, res[0])
+			cached = true
+		}
+		s.instanceCacheMu.Unlock()
 	}
 
-	if len(res) == 0 {
-		zap.L().Warn("no instanceCached found by instance", zap.String("instance", id))
-		return nil
-	}
-
-	s.instanceCache.Store(id, res[0])
 	go func() {
 		// expires in 10sec
 		time.Sleep(time.Second * 10)

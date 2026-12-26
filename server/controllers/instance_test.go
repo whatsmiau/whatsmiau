@@ -398,3 +398,50 @@ func TestContendedUpdateReturnsConflict(t *testing.T) {
 		t.Errorf("webhook: status = %d (body=%s)", rec.Code, rec.Body.String())
 	}
 }
+
+// unansweredInstanceRepo saves the update but loses the answer, as in a timeout.
+type unansweredInstanceRepo struct{ interfaces.InstanceRepository }
+
+func (r unansweredInstanceRepo) Update(ctx context.Context, id string, instance *models.Instance) (*models.Instance, error) {
+	if _, err := r.InstanceRepository.Update(ctx, id, instance); err != nil {
+		return nil, err
+	}
+	return nil, context.DeadlineExceeded
+}
+
+func TestUncertainUpdateInvalidatesTheCache(t *testing.T) {
+	cache := xsync.NewMap[string, models.Instance]()
+	core := &whatsmiau.Whatsmiau{}
+	setUnexportedField(t, core, "instanceCache", reflect.ValueOf(cache))
+	for _, tc := range []struct {
+		name, method, path, body string
+		uncertain                bool
+		want                     int
+	}{
+		{"settings", http.MethodPut, "/v1/instance/update/inst", `{"groupsOnly":true}`, true, http.StatusInternalServerError},
+		{"webhook", http.MethodPost, "/v1/webhook/set/inst", `{"webhook":{"events":["CALL"]}}`, true, http.StatusInternalServerError},
+		{"webhook saved", http.MethodPost, "/v1/webhook/set/inst", `{"webhook":{"events":["CALL"]}}`, false, http.StatusOK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var repo interfaces.InstanceRepository = newInMemoryInstanceRepo(models.Instance{ID: "inst"})
+			if tc.uncertain {
+				repo = unansweredInstanceRepo{repo}
+			}
+			cache.Store("inst", models.Instance{ID: "inst"})
+			app := echo.New()
+			app.PUT("/v1/instance/update/:id", NewInstances(repo, core).Update)
+			app.POST("/v1/webhook/set/:instance", NewWebhooks(repo, core).Set)
+
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
+			req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+			app.ServeHTTP(rec, req)
+			if rec.Code != tc.want {
+				t.Fatalf("status = %d (body=%s)", rec.Code, rec.Body.String())
+			}
+			if _, cached := cache.Load("inst"); cached {
+				t.Fatal("the old settings are still cached")
+			}
+		})
+	}
+}

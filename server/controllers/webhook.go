@@ -93,6 +93,7 @@ func (s *Webhook) Set(ctx echo.Context) error {
 			Events:  request.Webhook.Events,
 		},
 	})
+	s.whatsmiau.InvalidateInstanceCache(request.InstanceID)
 	if err != nil {
 		if errors.Is(err, instances.ErrorNotFound) {
 			return utils.HTTPFail(ctx, http.StatusNotFound, err, "instance not found")

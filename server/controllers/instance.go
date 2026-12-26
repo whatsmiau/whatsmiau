@@ -196,6 +196,9 @@ func (s *Instance) Update(ctx echo.Context) error {
 	}
 
 	instance, err := s.repo.Update(c, request.ID, toUpdate)
+	// Invalidate in-memory cache so settings like GroupsIgnore take effect immediately,
+	// also on error: a write that timed out may have been saved.
+	s.whatsmiau.InvalidateInstanceCache(request.ID)
 	if err != nil {
 		if errors.Is(err, instances.ErrorNotFound) {
 			return utils.HTTPFail(ctx, http.StatusNotFound, err, "instance not found")
@@ -209,9 +212,6 @@ func (s *Instance) Update(ctx echo.Context) error {
 		zap.L().Error("failed to create instance", zap.Error(err))
 		return utils.HTTPFail(ctx, http.StatusInternalServerError, err, "failed to update instance")
 	}
-
-	// Invalidate in-memory cache so settings like GroupsIgnore take effect immediately
-	s.whatsmiau.InvalidateInstanceCache(request.ID)
 
 	// Apply presence right away so the toggle takes effect without waiting for a reconnect
 	if request.AlwaysOnline != nil {
