@@ -129,7 +129,7 @@ func (s *Whatsmiau) emitCallEvent(id string, instance *models.Instance, data *Wo
 }
 
 func (s *Whatsmiau) isGroupCall(id string, data *WookCallData) bool {
-	return data.IsGroup || s.groupCalls.has(id+"|"+data.CallID, time.Now())
+	return data.IsGroup || (data.CallID != "" && s.groupCalls.has(id+"|"+data.CallID, time.Now()))
 }
 
 func (s *Whatsmiau) rememberGroupCall(id string, evt any) {
@@ -153,7 +153,8 @@ func (s *Whatsmiau) rememberGroupCall(id string, evt any) {
 	case *events.CallTerminate:
 		meta = e.BasicCallMeta
 	}
-	if groupNotice || !meta.GroupJID.IsEmpty() {
+	// Calls without an ID cannot be told apart.
+	if meta.CallID != "" && (groupNotice || !meta.GroupJID.IsEmpty()) {
 		s.groupCalls.first(id+"|"+meta.CallID, time.Now())
 	}
 }

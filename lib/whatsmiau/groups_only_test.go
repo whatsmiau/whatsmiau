@@ -314,6 +314,30 @@ func TestAnySignalWithTheGroupIdentifiesTheCall(t *testing.T) {
 	}
 }
 
+func TestCallsWithoutIDAreNotMixed(t *testing.T) {
+	on := true
+	withGroup := types.BasicCallMeta{From: testPN, GroupJID: testGroup}
+	other := types.BasicCallMeta{From: types.NewJID("5511888888888", types.DefaultUserServer)}
+	for _, option := range []*bool{nil, &on} {
+		send := groupsOnlyService(t, option)
+		for _, group := range []any{
+			&events.CallOfferNotice{BasicCallMeta: types.BasicCallMeta{From: testPN}, Type: "group"},
+			&events.CallOffer{BasicCallMeta: withGroup},
+		} {
+			if got := send(group); len(got) != 1 || !strings.Contains(got[0], `"isGroup":true`) {
+				t.Fatalf("on=%v: group call sent %v", option != nil, got)
+			}
+			got := send(&events.CallOffer{BasicCallMeta: other})
+			if option != nil && len(got) != 0 {
+				t.Fatalf("on: direct call was sent: %v", got)
+			}
+			if option == nil && (len(got) != 1 || strings.Contains(got[0], `"isGroup":true`)) {
+				t.Fatalf("off: direct call sent %v", got)
+			}
+		}
+	}
+}
+
 func TestGroupCallIsRememberedForALongCall(t *testing.T) {
 	d := undecryptableDedupe{ttl: groupCallTTL}
 	now := time.Now()
