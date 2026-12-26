@@ -78,6 +78,9 @@ func (r *inMemoryInstanceRepo) Update(_ context.Context, id string, toUpdate *mo
 	if toUpdate.Webhook.Events != nil {
 		stored.Webhook.Events = toUpdate.Webhook.Events
 	}
+	if toUpdate.GroupsOnly != nil {
+		stored.GroupsOnly = toUpdate.GroupsOnly
+	}
 	r.byID[id] = stored
 	return &stored, nil
 }
@@ -89,7 +92,7 @@ func (r *inMemoryInstanceRepo) Delete(_ context.Context, id string) error {
 
 func serveWebhookSet(t *testing.T, repo interfaces.InstanceRepository, body string) *httptest.ResponseRecorder {
 	t.Helper()
-	controller := &Webhook{repo: repo, validate: validator.New()}
+	controller := &Webhook{repo: repo, whatsmiau: cachedInstance(t), validate: validator.New()}
 	app := echo.New()
 	app.POST("/v1/webhook/set/:instance", controller.Set)
 

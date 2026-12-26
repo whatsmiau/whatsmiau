@@ -63,6 +63,13 @@ type Whatsmiau struct {
 	undecryptableSeen undecryptableDedupe
 	// recoveredSeen keeps a recovered message to one messages.upsert (see recoveredDedupe).
 	recoveredSeen recoveredDedupe
+	// groupCalls keeps the IDs of recent group calls (see isGroupCall).
+	groupCalls undecryptableDedupe
+
+	// instanceReads holds the reads in progress of each instance, so that one
+	// started before an update does not put the old settings back in the cache.
+	instanceReads   map[string]map[*instanceRead]struct{}
+	instanceCacheMu sync.Mutex
 }
 
 var instance *Whatsmiau
@@ -222,6 +229,7 @@ func LoadMiau(ctx context.Context, container *sqlstore.Container) {
 		handlerSemaphore:  make(chan struct{}, env.Env.HandlerSemaphoreSize),
 		pendingSyncs:      xsync.NewMap[string, *pendingSyncWaiter](),
 		syncLocks:         xsync.NewMap[string, *sync.Mutex](),
+		groupCalls:        undecryptableDedupe{ttl: groupCallTTL},
 	}
 
 	go instance.startEmitter()
@@ -891,7 +899,10 @@ func (s *Whatsmiau) Delete(ctx context.Context, id string) error {
 	if err := s.logoutUnlocked(ctx, id); err != nil {
 		return err
 	}
-	return s.repo.Delete(ctx, id)
+	err := s.repo.Delete(ctx, id)
+	// An event may have cached it again since the logout.
+	s.InvalidateInstanceCache(id)
+	return err
 }
 
 func (s *Whatsmiau) clearInstanceRuntimeState(id string) {
@@ -900,7 +911,7 @@ func (s *Whatsmiau) clearInstanceRuntimeState(id string) {
 	s.pairingErrorCache.Delete(id)
 	s.observerRunning.Delete(id)
 	s.forgetPairingRefresh(id)
-	s.instanceCache.Delete(id)
+	s.InvalidateInstanceCache(id)
 	s.connectPhoneNumber.Delete(id)
 }
 
@@ -949,7 +960,7 @@ func (s *Whatsmiau) Restart(ctx context.Context, id string) error {
 	s.pairingErrorCache.Delete(id)
 	s.observerRunning.Delete(id)
 	s.forgetPairingRefresh(id)
-	s.instanceCache.Delete(id)
+	s.InvalidateInstanceCache(id)
 
 	// Find device: old client's Store, or scan SQL store
 	var device *store.Device
@@ -985,6 +996,11 @@ func (s *Whatsmiau) Restart(ctx context.Context, id string) error {
 }
 
 func (s *Whatsmiau) InvalidateInstanceCache(id string) {
+	s.instanceCacheMu.Lock()
+	defer s.instanceCacheMu.Unlock()
+	for read := range s.instanceReads[id] {
+		read.crossed = true
+	}
 	s.instanceCache.Delete(id)
 }
 

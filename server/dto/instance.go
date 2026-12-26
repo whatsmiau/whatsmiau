@@ -43,6 +43,7 @@ type MigrationResult struct {
 type UpdateInstanceRequest struct {
 	ID           string  `json:"-" xml:"-" param:"id" validate:"required" swaggerignore:"true"`
 	GroupsIgnore *bool   `json:"groupsIgnore,omitempty"`
+	GroupsOnly   *bool   `json:"groupsOnly,omitempty"`
 	SaveMedia    *bool   `json:"saveMedia,omitempty"`
 	ReadMessages *bool   `json:"readMessages,omitempty"`
 	RejectCall   *bool   `json:"rejectCall,omitempty"`

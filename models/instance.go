@@ -5,6 +5,7 @@ type Instance struct {
 	RejectCall      *bool           `json:"rejectCall,omitempty"`
 	MsgCall         *string         `json:"msgCall,omitempty"`
 	GroupsIgnore    *bool           `json:"groupsIgnore,omitempty"`
+	GroupsOnly      *bool           `json:"groupsOnly,omitempty"`
 	AlwaysOnline    *bool           `json:"alwaysOnline,omitempty"`
 	ReadMessages    *bool           `json:"readMessages,omitempty"`
 	SyncFullHistory bool            `json:"syncFullHistory,omitempty"`
@@ -28,4 +29,8 @@ type InstanceWebhook struct {
 	Base64  *bool             `json:"base64,omitempty"`
 	Headers map[string]string `json:"headers,omitempty"`
 	Events  []string          `json:"events,omitempty"`
+}
+
+func (i *Instance) GroupOptionsConflict() bool {
+	return i.GroupsIgnore != nil && *i.GroupsIgnore && i.GroupsOnly != nil && *i.GroupsOnly
 }

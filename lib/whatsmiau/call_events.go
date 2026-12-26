@@ -99,8 +99,14 @@ func (s *Whatsmiau) handleCallTerminateEvent(id string, instance *models.Instanc
 	s.emitCallEvent(id, instance, data, event.Timestamp, eventMap)
 }
 
+const groupCallTTL = 24 * time.Hour
+
 func (s *Whatsmiau) emitCallEvent(id string, instance *models.Instance, data *WookCallData, timestamp time.Time, eventMap map[webhookConfigEvent]bool) {
 	if !eventMap[webhookConfigCall] {
+		return
+	}
+	data.IsGroup = s.isGroupCall(id, data)
+	if groupsOnly(instance) && !data.IsGroup {
 		return
 	}
 	if timestamp.IsZero() || timestamp.Unix() <= 0 {
@@ -120,6 +126,37 @@ func (s *Whatsmiau) emitCallEvent(id string, instance *models.Instance, data *Wo
 		zap.Bool("is_group", data.IsGroup),
 	)
 	s.emit(wookEvent, instance.Webhook)
+}
+
+func (s *Whatsmiau) isGroupCall(id string, data *WookCallData) bool {
+	return data.IsGroup || (data.CallID != "" && s.groupCalls.has(id+"|"+data.CallID, time.Now()))
+}
+
+func (s *Whatsmiau) rememberGroupCall(id string, evt any) {
+	var meta types.BasicCallMeta
+	groupNotice := false
+	switch e := evt.(type) {
+	case *events.CallOfferNotice:
+		meta, groupNotice = e.BasicCallMeta, e.Type == "group"
+	case *events.CallOffer:
+		meta = e.BasicCallMeta
+	case *events.CallPreAccept:
+		meta = e.BasicCallMeta
+	case *events.CallAccept:
+		meta = e.BasicCallMeta
+	case *events.CallTransport:
+		meta = e.BasicCallMeta
+	case *events.CallRelayLatency:
+		meta = e.BasicCallMeta
+	case *events.CallReject:
+		meta = e.BasicCallMeta
+	case *events.CallTerminate:
+		meta = e.BasicCallMeta
+	}
+	// Calls without an ID cannot be told apart.
+	if meta.CallID != "" && (groupNotice || !meta.GroupJID.IsEmpty()) {
+		s.groupCalls.first(id+"|"+meta.CallID, time.Now())
+	}
 }
 
 func newWookCallData(meta types.BasicCallMeta, status string) *WookCallData {

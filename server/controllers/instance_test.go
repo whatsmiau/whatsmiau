@@ -1,6 +1,7 @@
 package controllers
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -9,12 +10,15 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/alicebob/miniredis/v2"
+	"github.com/go-redis/redis/v8"
 	"github.com/labstack/echo/v4"
 	"github.com/puzpuzpuz/xsync/v4"
 	"github.com/verbeux-ai/whatsmiau/env"
 	"github.com/verbeux-ai/whatsmiau/interfaces"
 	"github.com/verbeux-ai/whatsmiau/lib/whatsmiau"
 	"github.com/verbeux-ai/whatsmiau/models"
+	"github.com/verbeux-ai/whatsmiau/repositories/instances"
 	"github.com/verbeux-ai/whatsmiau/server/dto"
 	"github.com/verbeux-ai/whatsmiau/server/middleware"
 	goWhatsmeow "go.mau.fi/whatsmeow"
@@ -299,6 +303,56 @@ func boolPtr(value bool) *bool {
 	return &value
 }
 
+func TestInstanceRefusesBothGroupOptions(t *testing.T) {
+	client := redis.NewClient(&redis.Options{Addr: miniredis.RunT(t).Addr()})
+	t.Cleanup(func() { _ = client.Close() })
+	repo := instances.NewRedis(client)
+	app := echo.New()
+	app.POST("/v1/instance/create", NewInstances(repo, nil).Create)
+	create := func(body string) int {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/v1/instance/create", strings.NewReader(body))
+		req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+		app.ServeHTTP(rec, req)
+		return rec.Code
+	}
+	if got := create(`{"instanceName":"inst","groupsIgnore":true,"groupsOnly":true}`); got != http.StatusBadRequest {
+		t.Fatalf("create with both = %d", got)
+	}
+	if got := create(`{"instanceName":"inst","groupsOnly":true}`); got != http.StatusCreated {
+		t.Fatalf("create = %d", got)
+	}
+	for _, step := range []struct {
+		body string
+		want int
+	}{
+		{`{"groupsIgnore":true,"groupsOnly":true}`, http.StatusBadRequest},
+		{`{"groupsIgnore":true}`, http.StatusBadRequest},
+		{`{"readMessages":true}`, http.StatusCreated},
+		{`{"groupsIgnore":true,"groupsOnly":false}`, http.StatusCreated},
+		{`{"groupsOnly":true}`, http.StatusBadRequest},
+	} {
+		if rec := serveInstanceUpdate(t, repo, step.body); rec.Code != step.want {
+			t.Fatalf("%s = %d (%s), want %d", step.body, rec.Code, rec.Body.String(), step.want)
+		}
+	}
+}
+
+func TestUpdateInstanceSetsGroupsOnly(t *testing.T) {
+	repo := newInMemoryInstanceRepo(models.Instance{ID: "inst"})
+	for _, step := range []struct {
+		body string
+		want bool
+	}{{`{"groupsOnly":true}`, true}, {`{"readMessages":true}`, true}, {`{"groupsOnly":false}`, false}} {
+		if rec := serveInstanceUpdate(t, repo, step.body); rec.Code != http.StatusCreated {
+			t.Fatalf("%s: status = %d (%s)", step.body, rec.Code, rec.Body.String())
+		}
+		if got := repo.byID["inst"].GroupsOnly; got == nil || *got != step.want {
+			t.Fatalf("%s: groupsOnly = %v, want %v", step.body, got, step.want)
+		}
+	}
+}
+
 func TestUpdateInstancePreservesStoredBase64(t *testing.T) {
 	repo := newInMemoryInstanceRepo(models.Instance{
 		ID:      "inst",
@@ -326,5 +380,68 @@ func TestUpdateInstanceCanDisableBase64(t *testing.T) {
 	}
 	if got := repo.byID["inst"].Webhook.Base64; got == nil || *got {
 		t.Fatalf("explicit base64=false must persist: %v", got)
+	}
+}
+
+type contendedInstanceRepo struct{ *inMemoryInstanceRepo }
+
+func (contendedInstanceRepo) Update(context.Context, string, *models.Instance) (*models.Instance, error) {
+	return nil, instances.ErrUpdateConflict
+}
+
+func TestContendedUpdateReturnsConflict(t *testing.T) {
+	repo := contendedInstanceRepo{newInMemoryInstanceRepo(models.Instance{ID: "inst"})}
+	if rec := serveInstanceUpdate(t, repo, `{"groupsOnly":true}`); rec.Code != http.StatusConflict {
+		t.Errorf("instance: status = %d (body=%s)", rec.Code, rec.Body.String())
+	}
+	if rec := serveWebhookSet(t, repo, `{"webhook":{"url":"https://example.com/hook"}}`); rec.Code != http.StatusConflict {
+		t.Errorf("webhook: status = %d (body=%s)", rec.Code, rec.Body.String())
+	}
+}
+
+// unansweredInstanceRepo saves the update but loses the answer, as in a timeout.
+type unansweredInstanceRepo struct{ interfaces.InstanceRepository }
+
+func (r unansweredInstanceRepo) Update(ctx context.Context, id string, instance *models.Instance) (*models.Instance, error) {
+	if _, err := r.InstanceRepository.Update(ctx, id, instance); err != nil {
+		return nil, err
+	}
+	return nil, context.DeadlineExceeded
+}
+
+func TestUncertainUpdateInvalidatesTheCache(t *testing.T) {
+	cache := xsync.NewMap[string, models.Instance]()
+	core := &whatsmiau.Whatsmiau{}
+	setUnexportedField(t, core, "instanceCache", reflect.ValueOf(cache))
+	for _, tc := range []struct {
+		name, method, path, body string
+		uncertain                bool
+		want                     int
+	}{
+		{"settings", http.MethodPut, "/v1/instance/update/inst", `{"groupsOnly":true}`, true, http.StatusInternalServerError},
+		{"webhook", http.MethodPost, "/v1/webhook/set/inst", `{"webhook":{"events":["CALL"]}}`, true, http.StatusInternalServerError},
+		{"webhook saved", http.MethodPost, "/v1/webhook/set/inst", `{"webhook":{"events":["CALL"]}}`, false, http.StatusOK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var repo interfaces.InstanceRepository = newInMemoryInstanceRepo(models.Instance{ID: "inst"})
+			if tc.uncertain {
+				repo = unansweredInstanceRepo{repo}
+			}
+			cache.Store("inst", models.Instance{ID: "inst"})
+			app := echo.New()
+			app.PUT("/v1/instance/update/:id", NewInstances(repo, core).Update)
+			app.POST("/v1/webhook/set/:instance", NewWebhooks(repo, core).Set)
+
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
+			req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+			app.ServeHTTP(rec, req)
+			if rec.Code != tc.want {
+				t.Fatalf("status = %d (body=%s)", rec.Code, rec.Body.String())
+			}
+			if _, cached := cache.Load("inst"); cached {
+				t.Fatal("the old settings are still cached")
+			}
+		})
 	}
 }

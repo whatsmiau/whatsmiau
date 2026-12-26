@@ -89,6 +89,9 @@ func (s *Instance) Create(ctx echo.Context) error {
 
 	c := ctx.Request().Context()
 	if err := s.repo.Create(c, request.Instance); err != nil {
+		if errors.Is(err, instances.ErrGroupOptionsConflict) {
+			return utils.HTTPFail(ctx, http.StatusBadRequest, err, err.Error())
+		}
 		zap.L().Error("failed to create instance", zap.Error(err))
 		return utils.HTTPFail(ctx, http.StatusInternalServerError, err, "failed to create instance")
 	}
@@ -129,6 +132,7 @@ func (s *Instance) Create(ctx echo.Context) error {
 // @Success      201   {object}  dto.UpdateInstanceResponse
 // @Failure      400   {object}  utils.HTTPErrorResponse
 // @Failure      404   {object}  utils.HTTPErrorResponse
+// @Failure      409   {object}  utils.HTTPErrorResponse
 // @Failure      422   {object}  utils.HTTPErrorResponse
 // @Failure      500   {object}  utils.HTTPErrorResponse
 // @Router       /v1/instance/update/{id} [put]
@@ -156,6 +160,9 @@ func (s *Instance) Update(ctx echo.Context) error {
 	}
 	if request.GroupsIgnore != nil {
 		toUpdate.GroupsIgnore = request.GroupsIgnore
+	}
+	if request.GroupsOnly != nil {
+		toUpdate.GroupsOnly = request.GroupsOnly
 	}
 	if request.SaveMedia != nil {
 		toUpdate.SaveMedia = request.SaveMedia
@@ -189,16 +196,22 @@ func (s *Instance) Update(ctx echo.Context) error {
 	}
 
 	instance, err := s.repo.Update(c, request.ID, toUpdate)
+	// Invalidate in-memory cache so settings like GroupsIgnore take effect immediately,
+	// also on error: a write that timed out may have been saved.
+	s.whatsmiau.InvalidateInstanceCache(request.ID)
 	if err != nil {
 		if errors.Is(err, instances.ErrorNotFound) {
 			return utils.HTTPFail(ctx, http.StatusNotFound, err, "instance not found")
 		}
+		if errors.Is(err, instances.ErrGroupOptionsConflict) {
+			return utils.HTTPFail(ctx, http.StatusBadRequest, err, err.Error())
+		}
+		if errors.Is(err, instances.ErrUpdateConflict) {
+			return utils.HTTPFail(ctx, http.StatusConflict, err, err.Error())
+		}
 		zap.L().Error("failed to create instance", zap.Error(err))
 		return utils.HTTPFail(ctx, http.StatusInternalServerError, err, "failed to update instance")
 	}
-
-	// Invalidate in-memory cache so settings like GroupsIgnore take effect immediately
-	s.whatsmiau.InvalidateInstanceCache(request.ID)
 
 	// Apply presence right away so the toggle takes effect without waiting for a reconnect
 	if request.AlwaysOnline != nil {

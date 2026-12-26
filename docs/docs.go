@@ -2798,6 +2798,12 @@ const docTemplate = `{
                             "$ref": "#/definitions/utils.HTTPErrorResponse"
                         }
                     },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/utils.HTTPErrorResponse"
+                        }
+                    },
                     "422": {
                         "description": "Unprocessable Entity",
                         "schema": {
@@ -8712,6 +8718,12 @@ const docTemplate = `{
                             "$ref": "#/definitions/utils.HTTPErrorResponse"
                         }
                     },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/utils.HTTPErrorResponse"
+                        }
+                    },
                     "422": {
                         "description": "Unprocessable Entity",
                         "schema": {
@@ -8946,6 +8958,9 @@ const docTemplate = `{
                 "groupsIgnore": {
                     "type": "boolean"
                 },
+                "groupsOnly": {
+                    "type": "boolean"
+                },
                 "id": {
                     "type": "string"
                 },
@@ -9095,6 +9110,9 @@ const docTemplate = `{
                 "groupsIgnore": {
                     "type": "boolean"
                 },
+                "groupsOnly": {
+                    "type": "boolean"
+                },
                 "id": {
                     "type": "string"
                 },
@@ -9149,6 +9167,9 @@ const docTemplate = `{
                     "type": "boolean"
                 },
                 "groupsIgnore": {
+                    "type": "boolean"
+                },
+                "groupsOnly": {
                     "type": "boolean"
                 },
                 "id": {
@@ -9471,6 +9492,9 @@ const docTemplate = `{
                     "type": "boolean"
                 },
                 "groupsIgnore": {
+                    "type": "boolean"
+                },
+                "groupsOnly": {
                     "type": "boolean"
                 },
                 "id": {
@@ -10976,6 +11000,9 @@ const docTemplate = `{
                 "groupsIgnore": {
                     "type": "boolean"
                 },
+                "groupsOnly": {
+                    "type": "boolean"
+                },
                 "msgCall": {
                     "type": "string"
                 },
@@ -11032,6 +11059,9 @@ const docTemplate = `{
                     "type": "boolean"
                 },
                 "groupsIgnore": {
+                    "type": "boolean"
+                },
+                "groupsOnly": {
                     "type": "boolean"
                 },
                 "id": {

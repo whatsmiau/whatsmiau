@@ -37,10 +37,7 @@ type deleteBeforeConditionalSetHook struct {
 	key    string
 }
 
-func (h deleteBeforeConditionalSetHook) BeforeProcess(ctx context.Context, cmd redis.Cmder) (context.Context, error) {
-	if cmd.Name() == "set" && strings.EqualFold(cmd.Args()[len(cmd.Args())-1].(string), "XX") {
-		h.server.Del(h.key)
-	}
+func (deleteBeforeConditionalSetHook) BeforeProcess(ctx context.Context, _ redis.Cmder) (context.Context, error) {
 	return ctx, nil
 }
 
@@ -48,7 +45,8 @@ func (deleteBeforeConditionalSetHook) AfterProcess(context.Context, redis.Cmder)
 	return nil
 }
 
-func (deleteBeforeConditionalSetHook) BeforeProcessPipeline(ctx context.Context, _ []redis.Cmder) (context.Context, error) {
+func (h deleteBeforeConditionalSetHook) BeforeProcessPipeline(ctx context.Context, _ []redis.Cmder) (context.Context, error) {
+	h.server.Del(h.key)
 	return ctx, nil
 }
 
@@ -204,6 +202,57 @@ func TestUpdateOnlyTouchesSaveMediaWhenProvided(t *testing.T) {
 	}
 }
 
+func TestGroupOptionsCannotBeEnabledTogether(t *testing.T) {
+	repo, _, _ := newTestRepository(t)
+	ctx := context.Background()
+	on, off := true, false
+	if err := repo.Create(ctx, &models.Instance{ID: "both", GroupsIgnore: &on, GroupsOnly: &on}); !errors.Is(err, ErrGroupOptionsConflict) {
+		t.Fatalf("create = %v, want a conflict", err)
+	}
+	if err := repo.Create(ctx, &models.Instance{ID: "one", GroupsOnly: &on}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.Update(ctx, "one", &models.Instance{GroupsIgnore: &on}); !errors.Is(err, ErrGroupOptionsConflict) {
+		t.Fatalf("partial update = %v, want a conflict", err)
+	}
+	stored, err := repo.List(ctx, "one")
+	if err != nil || len(stored) != 1 || stored[0].GroupsIgnore != nil || !*stored[0].GroupsOnly {
+		t.Fatalf("a refused update changed the instance: %+v %v", stored, err)
+	}
+	updated, err := repo.Update(ctx, "one", &models.Instance{GroupsIgnore: &on, GroupsOnly: &off})
+	if err != nil || !*updated.GroupsIgnore || *updated.GroupsOnly {
+		t.Fatalf("swap = %+v %v", updated, err)
+	}
+}
+
+func TestUpdateOnlyTouchesGroupsOnlyWhenProvided(t *testing.T) {
+	repo, _, _ := newTestRepository(t)
+	ctx := context.Background()
+	enabled, disabled := true, false
+	if err := repo.Create(ctx, &models.Instance{ID: "groups"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range []struct {
+		update models.Instance
+		want   bool
+	}{
+		{models.Instance{GroupsOnly: &enabled}, true},
+		{models.Instance{GroupsIgnore: &disabled}, true},
+		{models.Instance{GroupsOnly: &disabled}, false},
+	} {
+		if _, err := repo.Update(ctx, "groups", &step.update); err != nil {
+			t.Fatal(err)
+		}
+		stored, err := repo.List(ctx, "groups")
+		if err != nil || len(stored) != 1 {
+			t.Fatalf("list: %v %v", stored, err)
+		}
+		if got := stored[0].GroupsOnly; got == nil || *got != step.want {
+			t.Fatalf("groupsOnly = %v, want %v", got, step.want)
+		}
+	}
+}
+
 // TestUpdateReplacesWebhookHeadersWhenProvided guards the full-set semantics of
 // the headers map: supplying headers replaces the stored set (so an empty map
 // clears them) and omitting the field keeps whatever was stored.
@@ -282,5 +331,108 @@ func TestUpdateOnlyTouchesBase64WhenProvided(t *testing.T) {
 	}
 	if updated.Webhook.Base64 == nil || *updated.Webhook.Base64 {
 		t.Fatalf("explicit false was not persisted: %v", updated.Webhook.Base64)
+	}
+}
+
+// betweenReadAndWriteHook runs before each write of Update, after its read.
+type betweenReadAndWriteHook struct {
+	deleteBeforeConditionalSetHook
+	run func()
+}
+
+func (h betweenReadAndWriteHook) BeforeProcessPipeline(ctx context.Context, _ []redis.Cmder) (context.Context, error) {
+	h.run()
+	return ctx, nil
+}
+
+func TestUpdateStartsOverWhenAnotherClientWrites(t *testing.T) {
+	ctx, on := context.Background(), true
+	for _, tc := range []struct {
+		name   string
+		update models.Instance
+		want   error
+	}{
+		{"opposite group option", models.Instance{GroupsIgnore: &on}, ErrGroupOptionsConflict},
+		{"independent field", models.Instance{RemoteJID: "5511@s.whatsapp.net"}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo, client, server := newTestRepository(t)
+			if err := repo.Create(ctx, &models.Instance{ID: "i"}); err != nil {
+				t.Fatal(err)
+			}
+			server.SetTTL("instance_i", time.Hour)
+			otherClient := redis.NewClient(&redis.Options{Addr: server.Addr()})
+			defer otherClient.Close()
+			written := false
+			client.AddHook(betweenReadAndWriteHook{run: func() {
+				if written {
+					return
+				}
+				written = true
+				if _, err := NewRedis(otherClient).Update(ctx, "i", &models.Instance{GroupsOnly: &on}); err != nil {
+					t.Errorf("other client: %v", err)
+				}
+			}})
+			if _, err := repo.Update(ctx, "i", &tc.update); !errors.Is(err, tc.want) {
+				t.Fatalf("error = %v, want %v", err, tc.want)
+			}
+			stored, err := repo.List(ctx, "i")
+			if err != nil || len(stored) != 1 {
+				t.Fatal(stored, err)
+			}
+			if got := stored[0]; got.GroupsOnly == nil || !*got.GroupsOnly || got.GroupsIgnore != nil || got.RemoteJID != tc.update.RemoteJID {
+				t.Fatalf("stored %+v", got)
+			}
+			if server.TTL("instance_i") != time.Hour {
+				t.Fatal("the TTL was lost")
+			}
+		})
+	}
+}
+
+func TestUpdateGivesUpWithoutSaving(t *testing.T) {
+	repo, client, server := newTestRepository(t)
+	ctx, on := context.Background(), true
+	if err := repo.Create(ctx, &models.Instance{ID: "i"}); err != nil {
+		t.Fatal(err)
+	}
+	client.AddHook(betweenReadAndWriteHook{run: func() { _ = server.Set("instance_i", `{"id":"i","remoteJID":"other"}`) }})
+	if _, err := repo.Update(ctx, "i", &models.Instance{GroupsOnly: &on}); !errors.Is(err, ErrUpdateConflict) {
+		t.Fatalf("error = %v, want ErrUpdateConflict", err)
+	}
+	if raw, _ := server.Get("instance_i"); strings.Contains(raw, "groupsOnly") {
+		t.Fatalf("saved %s", raw)
+	}
+}
+
+func TestSimultaneousUpdatesAreAllKept(t *testing.T) {
+	repo, _, _ := newTestRepository(t)
+	ctx, on, msg := context.Background(), true, "busy"
+	if err := repo.Create(ctx, &models.Instance{ID: "i"}); err != nil {
+		t.Fatal(err)
+	}
+	updates := []models.Instance{
+		{GroupsOnly: &on}, {RemoteJID: "5511@s.whatsapp.net"}, {MsgCall: &msg}, {RejectCall: &on}, {AlwaysOnline: &on},
+		{ReadMessages: &on}, {SaveMedia: &on}, {Webhook: models.InstanceWebhook{Url: "https://w.example"}},
+	}
+	errs := make(chan error, len(updates))
+	for i := range updates {
+		go func() {
+			_, err := repo.Update(ctx, "i", &updates[i])
+			errs <- err
+		}()
+	}
+	for range updates {
+		if err := <-errs; err != nil {
+			t.Fatal(err)
+		}
+	}
+	stored, err := repo.List(ctx, "i")
+	if err != nil || len(stored) != 1 {
+		t.Fatal(stored, err)
+	}
+	if got := stored[0]; got.GroupsOnly == nil || got.RemoteJID == "" || got.MsgCall == nil || got.RejectCall == nil ||
+		got.AlwaysOnline == nil || got.ReadMessages == nil || got.SaveMedia == nil || got.Webhook.Url == "" {
+		t.Fatalf("an update was lost: %+v", got)
 	}
 }

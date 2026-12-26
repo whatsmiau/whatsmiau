@@ -470,6 +470,14 @@ func canIgnoreGroup(evt interface{}, instance *models.Instance) bool {
 	return strings.HasSuffix(jid, "@g.us")
 }
 
+func outsideGroupsOnly(instance *models.Instance, chat types.JID) bool {
+	return groupsOnly(instance) && chat.Server != types.GroupServer
+}
+
+func groupsOnly(instance *models.Instance) bool {
+	return instance.GroupsOnly != nil && *instance.GroupsOnly
+}
+
 func configProxy(client *whatsmeow.Client, instanceID string, instanceProxy models.InstanceProxy) {
 	recoveryKey := env.Env.ManagedProxyRecoveryKey
 	if instanceProxy.ProxyHost == "" {
