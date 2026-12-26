@@ -1,6 +1,7 @@
 package controllers
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -379,5 +380,21 @@ func TestUpdateInstanceCanDisableBase64(t *testing.T) {
 	}
 	if got := repo.byID["inst"].Webhook.Base64; got == nil || *got {
 		t.Fatalf("explicit base64=false must persist: %v", got)
+	}
+}
+
+type contendedInstanceRepo struct{ *inMemoryInstanceRepo }
+
+func (contendedInstanceRepo) Update(context.Context, string, *models.Instance) (*models.Instance, error) {
+	return nil, instances.ErrUpdateConflict
+}
+
+func TestContendedUpdateReturnsConflict(t *testing.T) {
+	repo := contendedInstanceRepo{newInMemoryInstanceRepo(models.Instance{ID: "inst"})}
+	if rec := serveInstanceUpdate(t, repo, `{"groupsOnly":true}`); rec.Code != http.StatusConflict {
+		t.Errorf("instance: status = %d (body=%s)", rec.Code, rec.Body.String())
+	}
+	if rec := serveWebhookSet(t, repo, `{"webhook":{"url":"https://example.com/hook"}}`); rec.Code != http.StatusConflict {
+		t.Errorf("webhook: status = %d (body=%s)", rec.Code, rec.Body.String())
 	}
 }

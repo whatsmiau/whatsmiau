@@ -132,6 +132,7 @@ func (s *Instance) Create(ctx echo.Context) error {
 // @Success      201   {object}  dto.UpdateInstanceResponse
 // @Failure      400   {object}  utils.HTTPErrorResponse
 // @Failure      404   {object}  utils.HTTPErrorResponse
+// @Failure      409   {object}  utils.HTTPErrorResponse
 // @Failure      422   {object}  utils.HTTPErrorResponse
 // @Failure      500   {object}  utils.HTTPErrorResponse
 // @Router       /v1/instance/update/{id} [put]
@@ -201,6 +202,9 @@ func (s *Instance) Update(ctx echo.Context) error {
 		}
 		if errors.Is(err, instances.ErrGroupOptionsConflict) {
 			return utils.HTTPFail(ctx, http.StatusBadRequest, err, err.Error())
+		}
+		if errors.Is(err, instances.ErrUpdateConflict) {
+			return utils.HTTPFail(ctx, http.StatusConflict, err, err.Error())
 		}
 		zap.L().Error("failed to create instance", zap.Error(err))
 		return utils.HTTPFail(ctx, http.StatusInternalServerError, err, "failed to update instance")

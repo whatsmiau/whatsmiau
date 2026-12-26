@@ -8039,6 +8039,10 @@ paths:
           description: Not Found
           schema:
             $ref: '#/definitions/utils.HTTPErrorResponse'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/utils.HTTPErrorResponse'
         "422":
           description: Unprocessable Entity
           schema:
@@ -8811,6 +8815,10 @@ paths:
             $ref: '#/definitions/utils.AuthenticationErrorResponse'
         "404":
           description: Not Found
+          schema:
+            $ref: '#/definitions/utils.HTTPErrorResponse'
+        "409":
+          description: Conflict
           schema:
             $ref: '#/definitions/utils.HTTPErrorResponse'
         "422":

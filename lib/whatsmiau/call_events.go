@@ -129,24 +129,32 @@ func (s *Whatsmiau) emitCallEvent(id string, instance *models.Instance, data *Wo
 }
 
 func (s *Whatsmiau) isGroupCall(id string, data *WookCallData) bool {
-	key := id + "|" + data.CallID
-	if data.IsGroup {
-		s.groupCalls.first(key, time.Now())
-		return true
-	}
-	return s.groupCalls.has(key, time.Now())
+	return data.IsGroup || s.groupCalls.has(id+"|"+data.CallID, time.Now())
 }
 
 func (s *Whatsmiau) rememberGroupCall(id string, evt any) {
+	var meta types.BasicCallMeta
+	groupNotice := false
 	switch e := evt.(type) {
-	case *events.CallOffer:
-		if !e.GroupJID.IsEmpty() {
-			s.groupCalls.first(id+"|"+e.CallID, time.Now())
-		}
 	case *events.CallOfferNotice:
-		if !e.GroupJID.IsEmpty() || e.Type == "group" {
-			s.groupCalls.first(id+"|"+e.CallID, time.Now())
-		}
+		meta, groupNotice = e.BasicCallMeta, e.Type == "group"
+	case *events.CallOffer:
+		meta = e.BasicCallMeta
+	case *events.CallPreAccept:
+		meta = e.BasicCallMeta
+	case *events.CallAccept:
+		meta = e.BasicCallMeta
+	case *events.CallTransport:
+		meta = e.BasicCallMeta
+	case *events.CallRelayLatency:
+		meta = e.BasicCallMeta
+	case *events.CallReject:
+		meta = e.BasicCallMeta
+	case *events.CallTerminate:
+		meta = e.BasicCallMeta
+	}
+	if groupNotice || !meta.GroupJID.IsEmpty() {
+		s.groupCalls.first(id+"|"+meta.CallID, time.Now())
 	}
 }
 

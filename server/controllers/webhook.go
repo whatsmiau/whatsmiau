@@ -42,6 +42,7 @@ func NewWebhooks(repository interfaces.InstanceRepository, whatsmiau *whatsmiau.
 // @Failure 400 {object} utils.HTTPErrorResponse
 // @Failure 401 {object} utils.AuthenticationErrorResponse
 // @Failure 404 {object} utils.HTTPErrorResponse
+// @Failure 409 {object} utils.HTTPErrorResponse
 // @Failure 422 {object} utils.HTTPErrorResponse
 // @Failure 500 {object} utils.HTTPErrorResponse
 // @Router /v1/webhook/set/{instance} [post]
@@ -95,6 +96,9 @@ func (s *Webhook) Set(ctx echo.Context) error {
 	if err != nil {
 		if errors.Is(err, instances.ErrorNotFound) {
 			return utils.HTTPFail(ctx, http.StatusNotFound, err, "instance not found")
+		}
+		if errors.Is(err, instances.ErrUpdateConflict) {
+			return utils.HTTPFail(ctx, http.StatusConflict, err, err.Error())
 		}
 		zap.L().Error("failed to update webhook", zap.Error(err))
 		return utils.HTTPFail(ctx, http.StatusInternalServerError, err, "failed to update webhook")

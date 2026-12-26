@@ -181,9 +181,9 @@ func TestGroupsOnlyFiltersHistoryByConversation(t *testing.T) {
 			Message: &waE2E.Message{Conversation: proto.String("old")},
 		}}}}
 	}
-	history := func(chats ...types.JID) *events.HistorySync {
+	batch := func(progress uint32, chats ...types.JID) *events.HistorySync {
 		data := &waHistorySync.HistorySync{
-			SyncType: waHistorySync.HistorySync_RECENT.Enum(), Progress: proto.Uint32(100),
+			SyncType: waHistorySync.HistorySync_RECENT.Enum(), Progress: proto.Uint32(progress),
 			Pushnames: []*waHistorySync.Pushname{{ID: proto.String(testPN.String()), Pushname: proto.String("Ana")}},
 		}
 		for _, chat := range chats {
@@ -191,6 +191,7 @@ func TestGroupsOnlyFiltersHistoryByConversation(t *testing.T) {
 		}
 		return &events.HistorySync{Data: data}
 	}
+	history := func(chats ...types.JID) *events.HistorySync { return batch(100, chats...) }
 
 	if got := groupsOnlyService(t, nil)(history(testPN, testGroup)); len(got) != 2 || !strings.Contains(strings.Join(got, ""), testPN.User) {
 		t.Fatalf("off: private history must be sent: %v", got)
@@ -204,8 +205,23 @@ func TestGroupsOnlyFiltersHistoryByConversation(t *testing.T) {
 			t.Errorf("on: unexpected chats in %s", payload)
 		}
 	}
-	if got := groupsOnlyService(t, &on)(history(testPN)); len(got) != 0 {
-		t.Fatalf("on: sent %v, want nothing", got)
+	// The last batch has only private chats: the end is announced without them.
+	send := groupsOnlyService(t, &on)
+	if got := send(batch(50, testGroup)); len(got) != 2 || !strings.Contains(got[0], `"isLatest":false`) {
+		t.Fatalf("on: first batch sent %v", got)
+	}
+	if got := send(batch(70, testPN)); len(got) != 0 {
+		t.Fatalf("on: a private batch before the last sent %v", got)
+	}
+	got = send(batch(100, testPN))
+	if len(got) != 1 || !strings.Contains(got[0], `"data":[]`) || !strings.Contains(got[0], `"isLatest":true`) || !strings.Contains(got[0], `"progress":100`) {
+		t.Fatalf("on: last batch sent %v, want an empty final messages.set", got)
+	}
+	// A batch that never had chats is not sent, as without the option.
+	for _, option := range []*bool{nil, &on} {
+		if got := strings.Join(groupsOnlyService(t, option)(history()), ""); strings.Contains(got, "messages.set") {
+			t.Fatalf("sent %s", got)
+		}
 	}
 }
 
@@ -262,6 +278,39 @@ func TestGroupCallSignalHandledBeforeItsOffer(t *testing.T) {
 	}
 	if s.isGroupCall("instance-2", &WookCallData{CallID: "C"}) {
 		t.Fatal("the call leaked to another instance")
+	}
+}
+
+// CALL is turned on during the call, and its end does not carry the group.
+func TestAnySignalWithTheGroupIdentifiesTheCall(t *testing.T) {
+	on := true
+	with := types.BasicCallMeta{From: testPN, CallID: "C", GroupJID: testGroup}
+	for _, first := range []any{
+		&events.CallOffer{BasicCallMeta: with}, &events.CallOfferNotice{BasicCallMeta: with}, &events.CallPreAccept{BasicCallMeta: with},
+		&events.CallAccept{BasicCallMeta: with}, &events.CallTransport{BasicCallMeta: with}, &events.CallRelayLatency{BasicCallMeta: with},
+		&events.CallReject{BasicCallMeta: with}, &events.CallTerminate{BasicCallMeta: with},
+	} {
+		t.Run(fmt.Sprintf("%T", first), func(t *testing.T) {
+			s := lidMappedService(t)
+			s.instanceCache = xsync.NewMap[string, models.Instance]()
+			s.handlerSemaphore = make(chan struct{}, 1)
+			handle := func(evt any, webhookEvent string) {
+				s.instanceCache.Store("instance-1", models.Instance{ID: "instance-1", GroupsOnly: &on, Webhook: models.InstanceWebhook{
+					Enabled: &on, Url: "https://webhook.example", Events: []string{webhookEvent},
+				}})
+				s.Handle("instance-1")(evt)
+				s.handlerSemaphore <- struct{}{} // the handler finished
+				<-s.handlerSemaphore
+			}
+			handle(first, "MESSAGES_UPSERT")
+			handle(&events.CallTerminate{BasicCallMeta: types.BasicCallMeta{From: testPN, CallID: "C"}}, "CALL")
+			if len(s.emitter) != 1 {
+				t.Fatalf("%d webhooks, want the end of the call", len(s.emitter))
+			}
+			if raw, _ := json.Marshal((<-s.emitter).data); !strings.Contains(string(raw), `"isGroup":true`) {
+				t.Fatalf("sent %s", raw)
+			}
+		})
 	}
 }
 

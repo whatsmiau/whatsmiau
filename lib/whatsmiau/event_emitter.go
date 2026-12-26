@@ -762,7 +762,7 @@ func (s *Whatsmiau) handleHistorySyncEvent(id string, instance *models.Instance,
 	}
 
 	if instance.SyncFullHistory && eventMap[webhookConfigMessagesSet] {
-		var messages []WookMessageData
+		messages := []WookMessageData{}
 		for _, conv := range conversations {
 			for _, msg := range conv.GetMessages() {
 				if msg.Message == nil || msg.Message.Message == nil {
@@ -779,7 +779,10 @@ func (s *Whatsmiau) handleHistorySyncEvent(id string, instance *models.Instance,
 			}
 		}
 
-		if len(messages) > 0 {
+		// The last batch may hold only private chats. It is still sent, empty, or
+		// the webhook would never learn that the sync finished.
+		endsFiltered := isLatest && groupsOnly(instance) && len(e.Data.GetConversations()) > 0
+		if len(messages) > 0 || endsFiltered {
 			prog := int(progress)
 			wookEvent := &WookEvent[[]WookMessageData]{
 				Instance: instance.ID,

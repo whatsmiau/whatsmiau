@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"strings"
+	"time"
 
 	"github.com/go-redis/redis/v8"
 	"github.com/verbeux-ai/whatsmiau/interfaces"
@@ -18,6 +20,9 @@ var _ interfaces.InstanceExistenceRepository = (*RedisInstance)(nil)
 
 var ErrorNotFound = errors.New("not found")
 var ErrorAlreadyExists = errors.New("instance already exists")
+
+// ErrUpdateConflict means other updates kept changing the instance. Nothing was saved.
+var ErrUpdateConflict = errors.New("the instance is being changed by other requests, try again")
 var ErrGroupOptionsConflict = errors.New("groupsIgnore and groupsOnly cannot be enabled together")
 
 type RedisInstance struct {
@@ -56,21 +61,69 @@ func (s *RedisInstance) Create(ctx context.Context, instance *models.Instance) e
 	return nil
 }
 
+const (
+	updateAttempts = 50
+	updateMaxDelay = 20 * time.Millisecond
+)
+
 func (s *RedisInstance) Update(ctx context.Context, id string, toUpdate *models.Instance) (*models.Instance, error) {
 	if id == "" {
 		return nil, ErrInstanceIDEmpty
 	}
 
-	result, err := s.List(ctx, id)
+	for range updateAttempts {
+		updated, err := s.updateOnce(ctx, id, toUpdate)
+		if !errors.Is(err, redis.TxFailedErr) {
+			return updated, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(rand.N(updateMaxDelay)):
+		}
+	}
+	return nil, ErrUpdateConflict
+}
+
+func (s *RedisInstance) updateOnce(ctx context.Context, id string, toUpdate *models.Instance) (*models.Instance, error) {
+	key := s.key(id)
+	var updated *models.Instance
+	err := s.db.Watch(ctx, func(tx *redis.Tx) error {
+		raw, err := tx.Get(ctx, key).Result()
+		var serverError redis.Error
+		if errors.Is(err, redis.Nil) || (errors.As(err, &serverError) && strings.HasPrefix(serverError.Error(), "WRONGTYPE ")) {
+			return ErrorNotFound
+		}
+		if err != nil {
+			return err
+		}
+		var stored models.Instance
+		if err := json.Unmarshal([]byte(raw), &stored); err != nil {
+			return ErrorNotFound // List skips unreadable records too
+		}
+		if updated, err = mergeUpdate(stored, toUpdate); err != nil {
+			return err
+		}
+		data, err := json.Marshal(updated)
+		if err != nil {
+			return err
+		}
+		_, err = tx.TxPipelined(ctx, func(pipe redis.Pipeliner) error {
+			pipe.SetArgs(ctx, key, data, redis.SetArgs{Mode: "XX", KeepTTL: true})
+			return nil
+		})
+		if errors.Is(err, redis.Nil) {
+			return ErrorNotFound
+		}
+		return err
+	}, key)
 	if err != nil {
 		return nil, err
 	}
+	return updated, nil
+}
 
-	if len(result) <= 0 {
-		return nil, ErrorNotFound
-	}
-
-	oldInstance := result[0]
+func mergeUpdate(oldInstance models.Instance, toUpdate *models.Instance) (*models.Instance, error) {
 	if len(toUpdate.RemoteJID) > 0 {
 		oldInstance.RemoteJID = toUpdate.RemoteJID
 	}
@@ -142,21 +195,6 @@ func (s *RedisInstance) Update(ctx context.Context, id string, toUpdate *models.
 		}
 	}
 
-	data, err := json.Marshal(oldInstance)
-	if err != nil {
-		return nil, err
-	}
-
-	err = s.db.SetArgs(ctx, s.key(id), data, redis.SetArgs{
-		Mode:    "XX",
-		KeepTTL: true,
-	}).Err()
-	if errors.Is(err, redis.Nil) {
-		return nil, ErrorNotFound
-	}
-	if err != nil {
-		return nil, err
-	}
 	return &oldInstance, nil
 }
 
