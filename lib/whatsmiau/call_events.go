@@ -99,14 +99,11 @@ func (s *Whatsmiau) handleCallTerminateEvent(id string, instance *models.Instanc
 	s.emitCallEvent(id, instance, data, event.Timestamp, eventMap)
 }
 
-const groupCallTTL = 24 * time.Hour
-
 func (s *Whatsmiau) emitCallEvent(id string, instance *models.Instance, data *WookCallData, timestamp time.Time, eventMap map[webhookConfigEvent]bool) {
 	if !eventMap[webhookConfigCall] {
 		return
 	}
-	data.GroupJID, data.IsGroup = s.groupOfCall(id, data)
-	if data.IsGroup && groupFiltered(instance, data.GroupJID) || !data.IsGroup && groupsOnly(instance) {
+	if originKnown := s.resolveCallOrigin(id, data); callFiltered(instance, data, originKnown) {
 		return
 	}
 	if timestamp.IsZero() || timestamp.Unix() <= 0 {
@@ -126,61 +123,6 @@ func (s *Whatsmiau) emitCallEvent(id string, instance *models.Instance, data *Wo
 		zap.Bool("is_group", data.IsGroup),
 	)
 	s.emit(wookEvent, instance.Webhook)
-}
-
-// groupOfCall completes a signal that does not say which group the call belongs to. The group may
-// still be unknown for a group call.
-func (s *Whatsmiau) groupOfCall(id string, data *WookCallData) (groupJID string, isGroup bool) {
-	if data.GroupJID != "" {
-		return data.GroupJID, true
-	}
-	groupJID, known := s.groupCalls.get(groupCallKey(id, data.CallID), time.Now())
-	return groupJID, known || data.IsGroup
-}
-
-func groupCallKey(id, callID string) string {
-	return id + "|" + callID
-}
-
-// groupCallCache keeps the group JID of each group call, empty while it is unknown.
-type groupCallCache struct {
-	expiringCache[string]
-}
-
-func (c *groupCallCache) remember(key, groupJID string, now time.Time) {
-	c.update(key, now, groupCallTTL, func(current string) string {
-		if current != "" {
-			return current
-		}
-		return groupJID
-	})
-}
-
-func (s *Whatsmiau) rememberGroupCall(id string, evt any) {
-	var meta types.BasicCallMeta
-	groupNotice := false
-	switch e := evt.(type) {
-	case *events.CallOfferNotice:
-		meta, groupNotice = e.BasicCallMeta, e.Type == "group"
-	case *events.CallOffer:
-		meta = e.BasicCallMeta
-	case *events.CallPreAccept:
-		meta = e.BasicCallMeta
-	case *events.CallAccept:
-		meta = e.BasicCallMeta
-	case *events.CallTransport:
-		meta = e.BasicCallMeta
-	case *events.CallRelayLatency:
-		meta = e.BasicCallMeta
-	case *events.CallReject:
-		meta = e.BasicCallMeta
-	case *events.CallTerminate:
-		meta = e.BasicCallMeta
-	}
-	// Calls without an ID cannot be told apart.
-	if meta.CallID != "" && (groupNotice || !meta.GroupJID.IsEmpty()) {
-		s.groupCalls.remember(groupCallKey(id, meta.CallID), callJIDString(meta.GroupJID), time.Now())
-	}
 }
 
 func newWookCallData(meta types.BasicCallMeta, status string) *WookCallData {

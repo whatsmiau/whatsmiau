@@ -287,7 +287,7 @@ func (s *Whatsmiau) Handle(id string) whatsmeow.EventHandler {
 func (s *Whatsmiau) handleClient(id string, source *whatsmeow.Client) whatsmeow.EventHandler {
 	return func(evt any) {
 		s.handlerSemaphore <- struct{}{}
-		s.rememberGroupCall(id, evt)
+		saveCallOrigin := s.rememberCallOrigin(id, evt)
 		go func() {
 			defer func() {
 				if r := recover(); r != nil {
@@ -299,6 +299,9 @@ func (s *Whatsmiau) handleClient(id string, source *whatsmeow.Client) whatsmeow.
 				}
 				<-s.handlerSemaphore
 			}()
+			if saveCallOrigin != nil {
+				saveCallOrigin()
+			}
 			if source != nil {
 				current, ok := s.clients.Load(id)
 				if !ok || current != source {

@@ -104,6 +104,16 @@ func (s *Whatsmiau) trackCallBridge(instanceID string, call *meowcaller.Call, di
 	}
 }
 
+// trackOutgoingCall also records the call as private, because no offer arrives for a call placed by
+// the instance, and it is always to a contact.
+func (s *Whatsmiau) trackOutgoingCall(instanceID string, call *meowcaller.Call) {
+	save := s.recordCallOrigin(instanceID, call.ID(), callPrivate)
+	s.trackCallBridge(instanceID, call, "outgoing")
+	if save != nil {
+		save()
+	}
+}
+
 func (s *Whatsmiau) removeCallClient(instanceID string) {
 	if s.callClients != nil {
 		s.callClients.Delete(instanceID)
@@ -215,7 +225,7 @@ func (s *Whatsmiau) OfferAudioCall(ctx context.Context, instanceID string, remot
 	if err != nil {
 		return nil, err
 	}
-	s.trackCallBridge(instanceID, call, "outgoing")
+	s.trackOutgoingCall(instanceID, call)
 	return &CallOffer{ID: call.ID(), Recipient: call.Peer().String()}, nil
 }
 

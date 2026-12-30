@@ -1,12 +1,20 @@
 package whatsmiau
 
 import (
+	"encoding/json"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+	"unsafe"
 
+	"github.com/alicebob/miniredis/v2"
+	"github.com/go-redis/redis/v8"
+	"github.com/purpshell/meowcaller"
+	"github.com/puzpuzpuz/xsync/v4"
+	"github.com/verbeux-ai/whatsmiau/models"
 	"go.mau.fi/whatsmeow/proto/waCommon"
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/proto/waHistorySync"
@@ -186,6 +194,12 @@ func TestGroupsAllowFollowsTheGroupOfTheCall(t *testing.T) {
 		{&events.CallAccept{BasicCallMeta: meta("C", testGroup)}, true, testGroup.String()},
 		{&events.CallTerminate{BasicCallMeta: meta("C", types.EmptyJID)}, true, testGroup.String()},
 		{&events.CallOffer{BasicCallMeta: meta("D", types.EmptyJID)}, true, ""},
+		{&events.CallTerminate{BasicCallMeta: meta("D", types.EmptyJID)}, true, ""},
+		{&events.CallOffer{BasicCallMeta: meta("", types.EmptyJID)}, true, ""},
+		// Nothing says where these come from.
+		{&events.CallTerminate{BasicCallMeta: meta("", types.EmptyJID)}, false, ""},
+		{&events.CallRelayLatency{BasicCallMeta: meta("E", types.EmptyJID)}, false, ""},
+		{&events.CallOffer{BasicCallMeta: meta("E", unlistedGroup)}, false, unlistedGroup.String()},
 	}
 	for _, list := range [][]string{nil, {testGroup.String()}} {
 		send := groupsOnlyService(t, nil, list...)
@@ -242,33 +256,156 @@ func TestCallWithTheGroupIsAlwaysAGroupCall(t *testing.T) {
 	go func() {
 		for i := range calls {
 			<-reading
-			s.groupCalls.remember(groupCallKey("instance-1", fmt.Sprint(i)), testGroup.String(), time.Now())
+			s.callOrigins.remember(callOriginKey("instance-1", fmt.Sprint(i)), testGroup.String(), time.Now())
 		}
 	}()
 	for i := range calls {
-		data := &WookCallData{CallID: fmt.Sprint(i)}
 		reading <- struct{}{}
-		for isGroup := false; !isGroup; {
-			var groupJID string
-			if groupJID, isGroup = s.groupOfCall("instance-1", data); isGroup != (groupJID != "") {
-				t.Fatalf("call %d: group %q, isGroup=%v", i, groupJID, isGroup)
+		for known := false; !known; {
+			data := &WookCallData{CallID: fmt.Sprint(i)}
+			if known = s.resolveCallOrigin("instance-1", data); known != data.IsGroup || known != (data.GroupJID != "") {
+				t.Fatalf("call %d: known=%v isGroup=%v group %q", i, known, data.IsGroup, data.GroupJID)
 			}
 		}
 	}
 }
 
-func TestGroupCallCacheIsBounded(t *testing.T) {
-	var calls groupCallCache
+func TestCallsAreRecognizedAfterARestart(t *testing.T) {
+	server := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: server.Addr()})
+	t.Cleanup(func() { _ = rdb.Close() })
+	on := true
+	var core *Whatsmiau
+	service := func(id string, only *bool, list ...string) func(any) []string {
+		s := lidMappedService(t)
+		s.callBridges = xsync.NewMap[string, *callBridge]()
+		core = s
+		s.callOrigins.rdb = rdb
+		s.instanceCache = xsync.NewMap[string, models.Instance]()
+		s.handlerSemaphore = make(chan struct{}, 1)
+		s.instanceCache.Store(id, models.Instance{ID: id, GroupsOnly: only, GroupsAllow: list, Webhook: models.InstanceWebhook{
+			Enabled: &on, Url: "https://webhook.example", Events: []string{"CALL"},
+		}})
+		return func(evt any) []string {
+			s.Handle(id)(evt)
+			s.handlerSemaphore <- struct{}{} // the handler finished
+			<-s.handlerSemaphore
+			var sent []string
+			for len(s.emitter) > 0 {
+				raw, _ := json.Marshal((<-s.emitter).data)
+				sent = append(sent, string(raw))
+			}
+			return sent
+		}
+	}
+	meta := func(callID string, group types.JID) types.BasicCallMeta {
+		return types.BasicCallMeta{From: testPN, CallID: callID, GroupJID: group}
+	}
+	for _, list := range [][]string{nil, {testGroup.String()}} {
+		for _, only := range []*bool{nil, &on} {
+			server.FlushAll()
+			before := service("instance-1", only, list...)
+			before(&events.CallOffer{BasicCallMeta: meta("LISTED", testGroup)})
+			before(&events.CallOffer{BasicCallMeta: meta("OTHER", unlistedGroup)})
+			before(&events.CallOffer{BasicCallMeta: meta("PRIVATE", types.EmptyJID)})
+			// The less specific origin arrives last.
+			before(&events.CallAccept{BasicCallMeta: meta("LATE", unlistedGroup)})
+			before(&events.CallOfferNotice{BasicCallMeta: meta("LATE", types.EmptyJID), Type: "group"})
+			before(&events.CallOfferNotice{BasicCallMeta: meta("NO-JID", types.EmptyJID), Type: "group"})
+			// No offer arrives for a call placed by the instance.
+			placed := &meowcaller.Call{}
+			id := reflect.ValueOf(placed).Elem().FieldByName("id")
+			reflect.NewAt(id.Type(), unsafe.Pointer(id.UnsafeAddr())).Elem().SetString("PLACED")
+			core.trackOutgoingCall("instance-1", placed)
+			if got := before(&events.CallAccept{BasicCallMeta: meta("PLACED", types.EmptyJID)}); (len(got) == 1) != (only == nil) {
+				t.Errorf("list=%v groupsOnly=%v: accept of a placed call sent %v", list, only != nil, got)
+			}
+
+			after := service("instance-1", only, list...)
+			for _, call := range []struct {
+				id, group             string
+				isGroup, listed, sent bool
+			}{
+				{"LISTED", testGroup.String(), true, true, true},
+				{"OTHER", unlistedGroup.String(), true, false, true},
+				{"LATE", unlistedGroup.String(), true, false, true},
+				{"NO-JID", "", true, false, true},
+				{"PRIVATE", "", false, true, only == nil},
+				{"PLACED", "", false, true, only == nil},
+				{"UNKNOWN", "", false, false, only == nil},
+			} {
+				want := call.sent && (list == nil || call.listed)
+				got := after(&events.CallTerminate{BasicCallMeta: meta(call.id, types.EmptyJID)})
+				if (len(got) == 1) != want {
+					t.Errorf("list=%v groupsOnly=%v %s: sent %v, want sent=%v", list, only != nil, call.id, got, want)
+					continue
+				}
+				if want && (strings.Contains(got[0], `"isGroup":true`) != call.isGroup || strings.Contains(got[0], "groupJid") != (call.group != "") || !strings.Contains(got[0], call.group)) {
+					t.Errorf("list=%v groupsOnly=%v %s: sent %s", list, only != nil, call.id, got[0])
+				}
+			}
+			if got := service("instance-2", nil, testGroup.String())(&events.CallTerminate{BasicCallMeta: meta("LISTED", types.EmptyJID)}); len(got) != 0 {
+				t.Errorf("the call leaked to another instance: %v", got)
+			}
+		}
+	}
+
+	server.FastForward(callOriginTTL)
+	if keys := server.Keys(); len(keys) != 0 {
+		t.Errorf("not expired: %v", keys)
+	}
+}
+
+func TestCallOriginInRedis(t *testing.T) {
+	server := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: server.Addr()})
+	t.Cleanup(func() { _ = rdb.Close() })
+	now := time.Now()
+	calls := callOrigins{rdb: rdb}
+	if !calls.remember("C", callGroup, now) || !calls.remember("C", testGroup.String(), now) || calls.remember("C", testGroup.String(), now) || calls.remember("C", callPrivate, now) {
+		t.Error("only a more specific origin is new")
+	}
+	// Handlers run at the same time, so the writes can arrive in any order.
+	calls.save("C", testGroup.String())
+	calls.save("C", callGroup)
+	restarted := callOrigins{rdb: rdb}
+	for range 2 {
+		if got := restarted.find("C", now); got != testGroup.String() {
+			t.Errorf("origin after a restart = %q", got)
+		}
+		server.FlushAll() // the next read comes from memory
+	}
+}
+
+func TestCallOriginWithoutRedis(t *testing.T) {
+	server := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: server.Addr(), MaxRetries: -1})
+	t.Cleanup(func() { _ = rdb.Close() })
+	server.Close()
+	calls := callOrigins{rdb: rdb}
+	now := time.Now()
+	calls.remember("C", testGroup.String(), now)
+	calls.save("C", testGroup.String())
+	if got := calls.find("C", now); got != testGroup.String() {
+		t.Errorf("origin in memory = %q", got)
+	}
+	if got := calls.find("other", now); got != "" {
+		t.Errorf("unknown origin = %q", got)
+	}
+}
+
+func TestCallOriginsAreBounded(t *testing.T) {
+	var calls callOrigins
 	now := time.Now()
 	for i := range expiringCacheMax + 1 {
-		calls.remember(fmt.Sprint(i), "", now.Add(time.Duration(i)))
+		calls.remember(fmt.Sprint(i), callGroup, now.Add(time.Duration(i)))
 	}
 	_, oldest := calls.get("0", now)
 	_, second := calls.get("1", now)
 	if len(calls.entries) != expiringCacheMax || oldest || !second {
 		t.Fatalf("%d calls, oldest kept=%v, second kept=%v", len(calls.entries), oldest, second)
 	}
-	calls.remember("new", "", now.Add(2*groupCallTTL))
+	calls.remember("new", callGroup, now.Add(2*callOriginTTL))
 	if len(calls.entries) != 1 {
 		t.Fatalf("%d calls after they expired, want 1", len(calls.entries))
 	}
