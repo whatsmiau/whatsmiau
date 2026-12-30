@@ -18,7 +18,8 @@ const (
 	callOriginRedisTimeout = 2 * time.Second
 
 	callPrivate = "private"
-	callGroup   = "group" // a group call whose group is not known yet
+	callGroup   = "group"  // a group call whose group is not known yet
+	callGroups  = "groups" // signals of the same call named different groups
 )
 
 // callOrigins remembers where each recent call comes from, because not every signal says it. Redis
@@ -30,8 +31,9 @@ type callOrigins struct {
 }
 
 type callOrigin struct {
-	name  string // callPrivate, callGroup or the JID of the group
-	saved string // the name in Redis, empty until it is checked
+	name    string // callPrivate, callGroup, callGroups or the JID of the group
+	saved   string // the name in Redis
+	checked bool   // Redis was read, so nothing said before a restart is missing
 }
 
 func callOriginKey(id, callID string) string {
@@ -47,13 +49,16 @@ func callOriginRank(origin string) int {
 	case callGroup:
 		return 2
 	}
-	return 3
+	return 3 // the JID of a group, or callGroups
 }
 
+// mostSpecificOrigin does not depend on the order, so the memory and Redis choose the same one.
 func mostSpecificOrigin(origins ...string) (best string) {
 	for _, origin := range origins {
-		if callOriginRank(origin) > callOriginRank(best) {
+		if rank, bestRank := callOriginRank(origin), callOriginRank(best); rank > bestRank {
 			best = origin
+		} else if rank == bestRank && origin != best {
+			best = callGroups
 		}
 	}
 	return best
@@ -62,19 +67,20 @@ func mostSpecificOrigin(origins ...string) (best string) {
 // remember records what a signal says. It only touches the memory: find shares it with Redis.
 func (c *callOrigins) remember(key, origin string, now time.Time) {
 	c.update(key, now, callOriginTTL, func(entry *expiringEntry[callOrigin]) {
-		entry.value = callOrigin{name: mostSpecificOrigin(entry.value.name, origin)}
+		entry.value.name, entry.value.saved = mostSpecificOrigin(entry.value.name, origin), ""
 		entry.expiry = now.Add(callOriginTTL)
 	})
 }
 
 // find returns the most specific origin known, empty when there is none. Until the memory and Redis
 // agree, it saves what the memory has and reads what was saved, since a signal received after a
-// restart may say less than the ones before it.
-func (c *callOrigins) find(key string, now time.Time) string {
+// restart may say less than the ones before it. checked is false when Redis could not be read, and the
+// call may then belong to a group even if the origin is callPrivate.
+func (c *callOrigins) find(key string, now time.Time) (origin string, checked bool) {
 	entry, known := c.get(key, now)
 	current := entry.value
 	if c.rdb == nil || known && current.saved == current.name {
-		return current.name
+		return current.name, true
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), callOriginRedisTimeout)
 	defer cancel()
@@ -90,19 +96,18 @@ func (c *callOrigins) find(key string, now time.Time) string {
 		return nil
 	}); err != nil {
 		zap.L().Warn("failed to share call origin with redis", zap.Error(err))
-		return current.name
+		return current.name, current.checked
 	}
 	saved := mostSpecificOrigin(names.Val()...)
 	if saved == "" {
-		return current.name
+		return current.name, true
 	}
-	origin := ""
 	// Another signal may have arrived meanwhile.
 	c.update(key, now, ttl.Val(), func(entry *expiringEntry[callOrigin]) {
 		origin = mostSpecificOrigin(entry.value.name, saved)
-		entry.value = callOrigin{name: origin, saved: saved}
+		entry.value = callOrigin{name: origin, saved: saved, checked: true}
 	})
-	return origin
+	return origin, true
 }
 
 // rememberCallOrigin runs in the order the signals arrive. It returns the function that shares the
@@ -167,13 +172,16 @@ func (s *Whatsmiau) resolveCallOrigin(id string, data *WookCallData) (known bool
 		data.IsGroup = true
 		return true
 	}
-	origin := s.callOrigins.find(callOriginKey(id, data.CallID), time.Now())
+	if data.CallID == "" {
+		// There is no other signal to look for, and an offer without a group is a private call.
+		return data.IsGroup || data.Status == "offer"
+	}
+	origin, checked := s.callOrigins.find(callOriginKey(id, data.CallID), time.Now())
 	if strings.HasSuffix(origin, "@"+types.GroupServer) {
 		data.GroupJID = origin
 	}
-	data.IsGroup = data.IsGroup || origin == callGroup || data.GroupJID != ""
-	// An offer without a group is a private call.
-	return data.IsGroup || origin == callPrivate || data.Status == "offer"
+	data.IsGroup = data.IsGroup || origin == callGroup || origin == callGroups || data.GroupJID != ""
+	return data.IsGroup || origin == callPrivate && checked
 }
 
 // callFiltered reports whether groupsOnly or groupsAllow keeps the call out of the webhook. With a

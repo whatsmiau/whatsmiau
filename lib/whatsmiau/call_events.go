@@ -16,6 +16,7 @@ import (
 func (s *Whatsmiau) handleCallOfferEvent(id string, instance *models.Instance, event *events.CallOffer, eventMap map[webhookConfigEvent]bool) {
 	media, isVideo := callMediaFromOffer(event.Data)
 	data := newWookCallData(event.BasicCallMeta, "offer")
+	data.IsGroup = data.IsGroup || isGroupOffer(event.Data)
 	data.Media = media
 	data.IsVideo = isVideo
 	data.RemotePlatform = event.RemotePlatform
