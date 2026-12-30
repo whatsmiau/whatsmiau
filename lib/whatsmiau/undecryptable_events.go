@@ -90,7 +90,7 @@ func (d *undecryptableDedupe) has(key string, now time.Time) bool {
 
 // first records key and reports whether it was not seen (or had expired).
 func (d *undecryptableDedupe) first(key string, now time.Time) bool {
-	return !d.update(key, now, undecryptableDedupeTTL, func(seen struct{}) struct{} { return seen })
+	return !d.update(key, now, undecryptableDedupeTTL, func(*expiringEntry[struct{}]) {})
 }
 
 func undecryptableKey(instanceID string, info types.MessageInfo) string {

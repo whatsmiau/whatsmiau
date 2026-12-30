@@ -1,11 +1,14 @@
 package whatsmiau
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"math/rand"
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 	"unsafe"
@@ -15,6 +18,7 @@ import (
 	"github.com/purpshell/meowcaller"
 	"github.com/puzpuzpuz/xsync/v4"
 	"github.com/verbeux-ai/whatsmiau/models"
+	waBinary "go.mau.fi/whatsmeow/binary"
 	"go.mau.fi/whatsmeow/proto/waCommon"
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/proto/waHistorySync"
@@ -270,122 +274,263 @@ func TestCallWithTheGroupIsAlwaysAGroupCall(t *testing.T) {
 	}
 }
 
-func TestCallsAreRecognizedAfterARestart(t *testing.T) {
+func testRedis(t *testing.T) (*miniredis.Miniredis, *redis.Client) {
 	server := miniredis.RunT(t)
-	rdb := redis.NewClient(&redis.Options{Addr: server.Addr()})
+	rdb := redis.NewClient(&redis.Options{Addr: server.Addr(), MaxRetries: -1})
 	t.Cleanup(func() { _ = rdb.Close() })
+	return server, rdb
+}
+
+// startCallService creates a service without memory of previous calls and returns how to send it events.
+func startCallService(t *testing.T, rdb *redis.Client, instance models.Instance) (*Whatsmiau, func(any) []string) {
 	on := true
-	var core *Whatsmiau
-	service := func(id string, only *bool, list ...string) func(any) []string {
-		s := lidMappedService(t)
-		s.callBridges = xsync.NewMap[string, *callBridge]()
-		core = s
-		s.callOrigins.rdb = rdb
-		s.instanceCache = xsync.NewMap[string, models.Instance]()
-		s.handlerSemaphore = make(chan struct{}, 1)
-		s.instanceCache.Store(id, models.Instance{ID: id, GroupsOnly: only, GroupsAllow: list, Webhook: models.InstanceWebhook{
-			Enabled: &on, Url: "https://webhook.example", Events: []string{"CALL"},
-		}})
-		return func(evt any) []string {
-			s.Handle(id)(evt)
-			s.handlerSemaphore <- struct{}{} // the handler finished
-			<-s.handlerSemaphore
-			var sent []string
-			for len(s.emitter) > 0 {
-				raw, _ := json.Marshal((<-s.emitter).data)
-				sent = append(sent, string(raw))
-			}
-			return sent
+	instance.Webhook = models.InstanceWebhook{Enabled: &on, Url: "https://webhook.example", Events: []string{"CALL"}}
+	s := lidMappedService(t)
+	s.callOrigins.rdb = rdb
+	s.callBridges = xsync.NewMap[string, *callBridge]()
+	s.instanceCache = xsync.NewMap[string, models.Instance]()
+	s.instanceCache.Store(instance.ID, instance)
+	s.handlerSemaphore = make(chan struct{}, 1)
+	return s, func(evt any) (sent []string) {
+		s.Handle(instance.ID)(evt)
+		s.handlerSemaphore <- struct{}{} // the handler finished
+		<-s.handlerSemaphore
+		for len(s.emitter) > 0 {
+			raw, _ := json.Marshal((<-s.emitter).data)
+			sent = append(sent, string(raw))
 		}
+		return sent
 	}
-	meta := func(callID string, group types.JID) types.BasicCallMeta {
-		return types.BasicCallMeta{From: testPN, CallID: callID, GroupJID: group}
-	}
+}
+
+func callMeta(callID string, group types.JID) types.BasicCallMeta {
+	return types.BasicCallMeta{From: testPN, CallID: callID, GroupJID: group}
+}
+
+func TestCallsAreRecognizedAfterARestart(t *testing.T) {
+	server, rdb := testRedis(t)
+	on := true
 	for _, list := range [][]string{nil, {testGroup.String()}} {
 		for _, only := range []*bool{nil, &on} {
 			server.FlushAll()
-			before := service("instance-1", only, list...)
-			before(&events.CallOffer{BasicCallMeta: meta("LISTED", testGroup)})
-			before(&events.CallOffer{BasicCallMeta: meta("OTHER", unlistedGroup)})
-			before(&events.CallOffer{BasicCallMeta: meta("PRIVATE", types.EmptyJID)})
+			instance := models.Instance{ID: "instance-1", GroupsOnly: only, GroupsAllow: list}
+			core, before := startCallService(t, rdb, instance)
+			before(&events.CallAccept{BasicCallMeta: callMeta("LISTED", testGroup)})
+			before(&events.CallAccept{BasicCallMeta: callMeta("OTHER", unlistedGroup)})
+			before(&events.CallOffer{BasicCallMeta: callMeta("PRIVATE", types.EmptyJID)})
 			// The less specific origin arrives last.
-			before(&events.CallAccept{BasicCallMeta: meta("LATE", unlistedGroup)})
-			before(&events.CallOfferNotice{BasicCallMeta: meta("LATE", types.EmptyJID), Type: "group"})
-			before(&events.CallOfferNotice{BasicCallMeta: meta("NO-JID", types.EmptyJID), Type: "group"})
+			before(&events.CallAccept{BasicCallMeta: callMeta("LATE", unlistedGroup)})
+			before(&events.CallOfferNotice{BasicCallMeta: callMeta("LATE", types.EmptyJID), Type: "group"})
+			before(&events.CallOfferNotice{BasicCallMeta: callMeta("NO-JID", types.EmptyJID), Type: "group"})
+			groupInfo := &waBinary.Node{Tag: "offer", Content: []waBinary.Node{{Tag: "audio"}, {Tag: "group_info"}}}
+			if got := before(&events.CallOffer{BasicCallMeta: callMeta("GROUP-INFO", types.EmptyJID), Data: groupInfo}); (len(got) == 1) != (list == nil) || list == nil && !strings.Contains(got[0], `"isGroup":true`) {
+				t.Errorf("list=%v groupsOnly=%v: offer with group_info sent %v", list, only != nil, got)
+			}
+			before(&events.CallOffer{BasicCallMeta: callMeta("PRIVATE", types.EmptyJID), Data: &waBinary.Node{Tag: "offer", Content: []waBinary.Node{{Tag: "audio"}}}})
 			// No offer arrives for a call placed by the instance.
 			placed := &meowcaller.Call{}
 			id := reflect.ValueOf(placed).Elem().FieldByName("id")
 			reflect.NewAt(id.Type(), unsafe.Pointer(id.UnsafeAddr())).Elem().SetString("PLACED")
 			core.trackOutgoingCall("instance-1", placed)
-			if got := before(&events.CallAccept{BasicCallMeta: meta("PLACED", types.EmptyJID)}); (len(got) == 1) != (only == nil) {
-				t.Errorf("list=%v groupsOnly=%v: accept of a placed call sent %v", list, only != nil, got)
-			}
 
-			after := service("instance-1", only, list...)
-			for _, call := range []struct {
-				id, group             string
-				isGroup, listed, sent bool
-			}{
-				{"LISTED", testGroup.String(), true, true, true},
-				{"OTHER", unlistedGroup.String(), true, false, true},
-				{"LATE", unlistedGroup.String(), true, false, true},
-				{"NO-JID", "", true, false, true},
-				{"PRIVATE", "", false, true, only == nil},
-				{"PLACED", "", false, true, only == nil},
-				{"UNKNOWN", "", false, false, only == nil},
-			} {
-				want := call.sent && (list == nil || call.listed)
-				got := after(&events.CallTerminate{BasicCallMeta: meta(call.id, types.EmptyJID)})
-				if (len(got) == 1) != want {
-					t.Errorf("list=%v groupsOnly=%v %s: sent %v, want sent=%v", list, only != nil, call.id, got, want)
-					continue
-				}
-				if want && (strings.Contains(got[0], `"isGroup":true`) != call.isGroup || strings.Contains(got[0], "groupJid") != (call.group != "") || !strings.Contains(got[0], call.group)) {
-					t.Errorf("list=%v groupsOnly=%v %s: sent %s", list, only != nil, call.id, got[0])
+			// Each signal arrives first at a service that has just restarted, then at the same one.
+			offer := func(id string) any { return &events.CallOffer{BasicCallMeta: callMeta(id, types.EmptyJID)} }
+			notice := func(id string) any { return &events.CallOfferNotice{BasicCallMeta: callMeta(id, types.EmptyJID)} }
+			accept := func(id string) any { return &events.CallAccept{BasicCallMeta: callMeta(id, types.EmptyJID)} }
+			terminate := func(id string) any { return &events.CallTerminate{BasicCallMeta: callMeta(id, types.EmptyJID)} }
+			for i, signals := range [][]func(string) any{{terminate}, {accept, terminate}, {offer, terminate}, {notice, terminate}, {terminate}} {
+				_, after := startCallService(t, rdb, instance)
+				for _, call := range []struct {
+					id, group             string
+					isGroup, listed, sent bool
+				}{
+					{"LISTED", testGroup.String(), true, true, true},
+					{"OTHER", unlistedGroup.String(), true, false, true},
+					{"LATE", unlistedGroup.String(), true, false, true},
+					{"NO-JID", "", true, false, true},
+					{"GROUP-INFO", "", true, false, true},
+					{"PRIVATE", "", false, true, only == nil},
+					{"PLACED", "", false, true, only == nil},
+					{"UNKNOWN", "", false, false, only == nil},
+				} {
+					if call.id == "UNKNOWN" && i > 1 {
+						continue // the offer says that it is private
+					}
+					want := call.sent && (list == nil || call.listed)
+					for _, signal := range signals {
+						evt := signal(call.id)
+						got := after(evt)
+						if (len(got) == 1) != want {
+							t.Errorf("list=%v groupsOnly=%v %s %T: sent %v, want sent=%v", list, only != nil, call.id, evt, got, want)
+							continue
+						}
+						if want && (strings.Contains(got[0], `"isGroup":true`) != call.isGroup || strings.Contains(got[0], "groupJid") != (call.group != "") || !strings.Contains(got[0], call.group)) {
+							t.Errorf("list=%v groupsOnly=%v %s %T: sent %s", list, only != nil, call.id, evt, got[0])
+						}
+					}
 				}
 			}
-			if got := service("instance-2", nil, testGroup.String())(&events.CallTerminate{BasicCallMeta: meta("LISTED", types.EmptyJID)}); len(got) != 0 {
+			_, other := startCallService(t, rdb, models.Instance{ID: "instance-2", GroupsAllow: []string{testGroup.String()}})
+			if got := other(terminate("LISTED")); len(got) != 0 {
 				t.Errorf("the call leaked to another instance: %v", got)
 			}
 		}
 	}
+}
 
-	server.FastForward(callOriginTTL)
-	if keys := server.Keys(); len(keys) != 0 {
-		t.Errorf("not expired: %v", keys)
+func TestCallExpiresInEveryService(t *testing.T) {
+	server, rdb := testRedis(t)
+	instance := models.Instance{ID: "instance-1", GroupsAllow: []string{testGroup.String()}}
+	terminate := &events.CallTerminate{BasicCallMeta: callMeta("C", types.EmptyJID)}
+	_, first := startCallService(t, rdb, instance)
+	first(&events.CallAccept{BasicCallMeta: callMeta("C", testGroup)})
+
+	server.FastForward(23 * time.Hour)
+	restarted, send := startCallService(t, rdb, instance)
+	if got := send(terminate); len(got) != 1 || !strings.Contains(got[0], testGroup.String()) {
+		t.Fatalf("after 23 hours: sent %v", got)
+	}
+
+	server.FastForward(2 * time.Hour)
+	for key, entry := range restarted.callOrigins.entries {
+		entry.expiry = entry.expiry.Add(-2 * time.Hour)
+		restarted.callOrigins.entries[key] = entry
+	}
+	if got := send(terminate); len(got) != 0 {
+		t.Errorf("after 25 hours, same service: sent %v", got)
+	}
+	_, send = startCallService(t, rdb, instance)
+	if got := send(terminate); len(got) != 0 {
+		t.Errorf("after 25 hours, new service: sent %v", got)
 	}
 }
 
-func TestCallOriginInRedis(t *testing.T) {
-	server := miniredis.RunT(t)
-	rdb := redis.NewClient(&redis.Options{Addr: server.Addr()})
-	t.Cleanup(func() { _ = rdb.Close() })
+// Restarts and evictions must not change what is known about a call. The reference never restarts.
+func TestCallOriginIsTheSameWithAndWithoutRestarts(t *testing.T) {
+	server, rdb := testRedis(t)
+	rnd := rand.New(rand.NewSource(1))
+	for round := range 300 {
+		server.FlushAll()
+		var reference callOrigins
+		calls := &callOrigins{rdb: rdb}
+		now := time.Now()
+		var steps []string
+		for range 30 {
+			switch step := rnd.Intn(9); step {
+			case 0, 1, 2:
+				origin := []string{callPrivate, callGroup, testGroup.String()}[step]
+				steps = append(steps, origin)
+				reference.remember("C", origin, now)
+				calls.remember("C", origin, now)
+				calls.find("C", now)
+			case 3, 4:
+				steps = append(steps, "restart")
+				calls = &callOrigins{rdb: rdb}
+				continue // the next signal can be the first thing the new service sees
+			case 5:
+				steps = append(steps, "redis down for 5h", testGroup.String())
+				server.Close()
+				reference.remember("C", testGroup.String(), now)
+				calls.remember("C", testGroup.String(), now)
+				calls.find("C", now)
+				if err := server.Restart(); err != nil {
+					t.Fatal(err)
+				}
+				now = now.Add(5 * time.Hour)
+				server.FastForward(5 * time.Hour)
+			default:
+				wait := time.Duration(1+rnd.Intn(15)) * time.Hour
+				steps = append(steps, wait.String())
+				now = now.Add(wait)
+				server.FastForward(wait)
+			}
+			if got, want := calls.find("C", now), reference.find("C", now); got != want {
+				t.Fatalf("round %d: origin %q, want %q after %v", round, got, want, steps)
+			}
+		}
+	}
+}
+
+// Handlers run at the same time, so another signal can be handled before the origin is shared.
+func TestCallOriginIsReadBeforeItIsShared(t *testing.T) {
+	_, rdb := testRedis(t)
+	now := time.Now()
+	before := callOrigins{rdb: rdb}
+	before.remember("C", testGroup.String(), now)
+	before.find("C", now)
+	after := callOrigins{rdb: rdb}
+	after.remember("C", callPrivate, now)
+	for range 2 {
+		if got := after.find("C", now); got != testGroup.String() {
+			t.Errorf("origin = %q", got)
+		}
+	}
+}
+
+type afterPipelineHook struct{ run func() }
+
+func (afterPipelineHook) BeforeProcess(ctx context.Context, _ redis.Cmder) (context.Context, error) {
+	return ctx, nil
+}
+func (afterPipelineHook) AfterProcess(context.Context, redis.Cmder) error { return nil }
+func (afterPipelineHook) BeforeProcessPipeline(ctx context.Context, _ []redis.Cmder) (context.Context, error) {
+	return ctx, nil
+}
+func (h afterPipelineHook) AfterProcessPipeline(context.Context, []redis.Cmder) error {
+	h.run()
+	return nil
+}
+
+func TestGroupFoundWhileRedisAnswers(t *testing.T) {
+	_, rdb := testRedis(t)
 	now := time.Now()
 	calls := callOrigins{rdb: rdb}
-	if !calls.remember("C", callGroup, now) || !calls.remember("C", testGroup.String(), now) || calls.remember("C", testGroup.String(), now) || calls.remember("C", callPrivate, now) {
-		t.Error("only a more specific origin is new")
+	calls.remember("C", callPrivate, now)
+	var once sync.Once
+	rdb.AddHook(afterPipelineHook{func() {
+		once.Do(func() { calls.remember("C", testGroup.String(), now) })
+	}})
+	if got := calls.find("C", now); got != testGroup.String() {
+		t.Errorf("origin = %q", got)
 	}
-	// Handlers run at the same time, so the writes can arrive in any order.
-	calls.save("C", testGroup.String())
-	calls.save("C", callGroup)
+	calls.find("C", now) // the handler of the other signal
 	restarted := callOrigins{rdb: rdb}
-	for range 2 {
-		if got := restarted.find("C", now); got != testGroup.String() {
-			t.Errorf("origin after a restart = %q", got)
-		}
-		server.FlushAll() // the next read comes from memory
+	if got := restarted.find("C", now); got != testGroup.String() {
+		t.Errorf("origin after a restart = %q", got)
+	}
+	restarted.find("unknown", now)
+	if len(restarted.entries) != 1 {
+		t.Errorf("%d calls in memory, want 1", len(restarted.entries))
+	}
+}
+
+func TestCallOriginIsSavedWhenRedisReturns(t *testing.T) {
+	server, rdb := testRedis(t)
+	calls := callOrigins{rdb: rdb}
+	now := time.Now()
+	calls.remember("C", callPrivate, now)
+	calls.find("C", now)
+	server.Close()
+	calls.remember("C", testGroup.String(), now)
+	if got := calls.find("C", now); got != testGroup.String() {
+		t.Errorf("origin without redis = %q", got)
+	}
+	if err := server.Restart(); err != nil {
+		t.Fatal(err)
+	}
+	calls.find("C", now)
+	restarted := callOrigins{rdb: rdb}
+	if got := restarted.find("C", now); got != testGroup.String() {
+		t.Errorf("origin after a restart = %q", got)
 	}
 }
 
 func TestCallOriginWithoutRedis(t *testing.T) {
-	server := miniredis.RunT(t)
-	rdb := redis.NewClient(&redis.Options{Addr: server.Addr(), MaxRetries: -1})
-	t.Cleanup(func() { _ = rdb.Close() })
+	server, rdb := testRedis(t)
 	server.Close()
 	calls := callOrigins{rdb: rdb}
 	now := time.Now()
 	calls.remember("C", testGroup.String(), now)
-	calls.save("C", testGroup.String())
 	if got := calls.find("C", now); got != testGroup.String() {
 		t.Errorf("origin in memory = %q", got)
 	}

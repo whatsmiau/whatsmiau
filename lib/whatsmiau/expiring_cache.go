@@ -19,19 +19,19 @@ type expiringEntry[V any] struct {
 	expiry time.Time
 }
 
-func (c *expiringCache[V]) get(key string, now time.Time) (value V, known bool) {
+func (c *expiringCache[V]) get(key string, now time.Time) (entry expiringEntry[V], known bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	entry, ok := c.entries[key]
-	if !ok || !now.Before(entry.expiry) {
-		return value, false
+	entry, known = c.entries[key]
+	if !known || !now.Before(entry.expiry) {
+		return expiringEntry[V]{}, false
 	}
-	return entry.value, true
+	return entry, true
 }
 
-// update stores what change returns for the current value, the zero one when the key is new or
-// expired, and reports whether the key was known. A known key keeps its expiry.
-func (c *expiringCache[V]) update(key string, now time.Time, ttl time.Duration, change func(current V) V) (known bool) {
+// update lets change edit the entry and reports whether the key was known. An unknown or expired key
+// starts with the zero value and ttl; a known one keeps its expiry unless change sets another.
+func (c *expiringCache[V]) update(key string, now time.Time, ttl time.Duration, change func(entry *expiringEntry[V])) (known bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	entry, ok := c.entries[key]
@@ -45,7 +45,7 @@ func (c *expiringCache[V]) update(key string, now time.Time, ttl time.Duration, 
 		}
 		entry = expiringEntry[V]{expiry: now.Add(ttl)}
 	}
-	entry.value = change(entry.value)
+	change(&entry)
 	c.entries[key] = entry
 	return known
 }
