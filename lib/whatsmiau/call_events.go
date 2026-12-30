@@ -3,7 +3,6 @@ package whatsmiau
 import (
 	"context"
 	"fmt"
-	"sync"
 	"time"
 
 	"github.com/verbeux-ai/whatsmiau/models"
@@ -100,19 +99,13 @@ func (s *Whatsmiau) handleCallTerminateEvent(id string, instance *models.Instanc
 	s.emitCallEvent(id, instance, data, event.Timestamp, eventMap)
 }
 
-const (
-	groupCallTTL = 24 * time.Hour
-	groupCallMax = 10000
-)
+const groupCallTTL = 24 * time.Hour
 
 func (s *Whatsmiau) emitCallEvent(id string, instance *models.Instance, data *WookCallData, timestamp time.Time, eventMap map[webhookConfigEvent]bool) {
 	if !eventMap[webhookConfigCall] {
 		return
 	}
-	data.IsGroup = s.isGroupCall(id, data)
-	if data.GroupJID == "" {
-		data.GroupJID, _ = s.groupCalls.find(groupCallKey(id, data.CallID), time.Now())
-	}
+	data.GroupJID, data.IsGroup = s.groupOfCall(id, data)
 	if data.IsGroup && groupFiltered(instance, data.GroupJID) || !data.IsGroup && groupsOnly(instance) {
 		return
 	}
@@ -135,70 +128,32 @@ func (s *Whatsmiau) emitCallEvent(id string, instance *models.Instance, data *Wo
 	s.emit(wookEvent, instance.Webhook)
 }
 
-func (s *Whatsmiau) isGroupCall(id string, data *WookCallData) bool {
-	if data.IsGroup {
-		return true
+// groupOfCall completes a signal that does not say which group the call belongs to. The group may
+// still be unknown for a group call.
+func (s *Whatsmiau) groupOfCall(id string, data *WookCallData) (groupJID string, isGroup bool) {
+	if data.GroupJID != "" {
+		return data.GroupJID, true
 	}
-	_, known := s.groupCalls.find(groupCallKey(id, data.CallID), time.Now())
-	return known
+	groupJID, known := s.groupCalls.get(groupCallKey(id, data.CallID), time.Now())
+	return groupJID, known || data.IsGroup
 }
 
 func groupCallKey(id, callID string) string {
 	return id + "|" + callID
 }
 
+// groupCallCache keeps the group JID of each group call, empty while it is unknown.
 type groupCallCache struct {
-	mu    sync.Mutex
-	calls map[string]groupCall
-}
-
-type groupCall struct {
-	groupJID string
-	expiry   time.Time
-}
-
-func (c *groupCallCache) find(key string, now time.Time) (groupJID string, known bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	call, ok := c.calls[key]
-	if !ok || !now.Before(call.expiry) {
-		return "", false
-	}
-	return call.groupJID, true
+	expiringCache[string]
 }
 
 func (c *groupCallCache) remember(key, groupJID string, now time.Time) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.calls == nil {
-		c.calls = make(map[string]groupCall)
-	}
-	call, ok := c.calls[key]
-	if ok && now.Before(call.expiry) {
-		if call.groupJID == "" && groupJID != "" {
-			call.groupJID = groupJID
-			c.calls[key] = call
+	c.update(key, now, groupCallTTL, func(current string) string {
+		if current != "" {
+			return current
 		}
-		return
-	}
-	if !ok && len(c.calls) >= groupCallMax {
-		c.evict(now)
-	}
-	c.calls[key] = groupCall{groupJID: groupJID, expiry: now.Add(groupCallTTL)}
-}
-
-func (c *groupCallCache) evict(now time.Time) {
-	oldest := ""
-	for key, call := range c.calls {
-		if !now.Before(call.expiry) {
-			delete(c.calls, key)
-		} else if oldest == "" || call.expiry.Before(c.calls[oldest].expiry) {
-			oldest = key
-		}
-	}
-	if len(c.calls) >= groupCallMax {
-		delete(c.calls, oldest)
-	}
+		return groupJID
+	})
 }
 
 func (s *Whatsmiau) rememberGroupCall(id string, evt any) {

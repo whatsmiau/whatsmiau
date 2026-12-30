@@ -2,7 +2,6 @@ package whatsmiau
 
 import (
 	"context"
-	"sync"
 	"time"
 
 	"github.com/verbeux-ai/whatsmiau/models"
@@ -73,57 +72,25 @@ func (s *Whatsmiau) handleUndecryptableMessageEvent(id string, instance *models.
 	}, instance.Webhook)
 }
 
-const (
-	// whatsmeow retries a failed decryption a few times within minutes, and an offline device can get the
-	// same ciphertext again after reconnecting; an hour covers both without growing the cache.
-	undecryptableDedupeTTL = time.Hour
-	// Upper bound on remembered message keys across all instances; the oldest goes first when it is full.
-	undecryptableDedupeMax = 10000
-)
+// whatsmeow retries a failed decryption a few times within minutes, and an offline device can get the
+// same ciphertext again after reconnecting; an hour covers both without growing the cache.
+const undecryptableDedupeTTL = time.Hour
 
 // undecryptableDedupe remembers which messages were already reported as undecryptable, so each one is
 // sent once per instance+chat+ID. In memory only: a restart may report a message once more.
 type undecryptableDedupe struct {
-	mu   sync.Mutex
-	seen map[string]time.Time // key -> expiry
+	expiringCache[struct{}]
 }
 
 // has reports whether key was recorded and has not expired, without recording it.
 func (d *undecryptableDedupe) has(key string, now time.Time) bool {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	expiry, ok := d.seen[key]
-	return ok && now.Before(expiry)
+	_, known := d.get(key, now)
+	return known
 }
 
 // first records key and reports whether it was not seen (or had expired).
 func (d *undecryptableDedupe) first(key string, now time.Time) bool {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if d.seen == nil {
-		d.seen = make(map[string]time.Time)
-	}
-	if expiry, ok := d.seen[key]; ok && now.Before(expiry) {
-		return false
-	}
-	if len(d.seen) >= undecryptableDedupeMax {
-		for k, expiry := range d.seen {
-			if !now.Before(expiry) {
-				delete(d.seen, k)
-			}
-		}
-		for len(d.seen) >= undecryptableDedupeMax {
-			oldestKey, oldest := "", time.Time{}
-			for k, expiry := range d.seen {
-				if oldestKey == "" || expiry.Before(oldest) {
-					oldestKey, oldest = k, expiry
-				}
-			}
-			delete(d.seen, oldestKey)
-		}
-	}
-	d.seen[key] = now.Add(undecryptableDedupeTTL)
-	return true
+	return !d.update(key, now, undecryptableDedupeTTL, func(seen struct{}) struct{} { return seen })
 }
 
 func undecryptableKey(instanceID string, info types.MessageInfo) string {

@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -805,10 +806,12 @@ func (s *Whatsmiau) handleHistorySyncEvent(id string, instance *models.Instance,
 	pushnames, conversations := e.Data.GetPushnames(), e.Data.GetConversations()
 	filtersChats := groupsOnly(instance) || len(instance.GroupsAllow) > 0
 	if filtersChats {
-		conversations = selectedConversations(instance, conversations)
-	}
-	if groupsOnly(instance) {
-		pushnames = nil
+		conversations = slices.DeleteFunc(slices.Clone(conversations), func(c *waHistorySync.Conversation) bool {
+			return historyChatFiltered(instance, c.GetID())
+		})
+		pushnames = slices.DeleteFunc(slices.Clone(pushnames), func(p *waHistorySync.Pushname) bool {
+			return groupsOnly(instance) || historyChatFiltered(instance, p.GetID())
+		})
 	}
 
 	if instance.SyncFullHistory && eventMap[webhookConfigMessagesSet] {
@@ -872,18 +875,11 @@ func (s *Whatsmiau) handleHistorySyncEvent(id string, instance *models.Instance,
 	s.emit(wookData, instance.Webhook)
 }
 
-func selectedConversations(instance *models.Instance, conversations []*waHistorySync.Conversation) []*waHistorySync.Conversation {
-	var selected []*waHistorySync.Conversation
-	for _, conversation := range conversations {
-		filtered := groupsOnly(instance)
-		if strings.HasSuffix(conversation.GetID(), "@"+types.GroupServer) {
-			filtered = groupFiltered(instance, conversation.GetID())
-		}
-		if !filtered {
-			selected = append(selected, conversation)
-		}
+func historyChatFiltered(instance *models.Instance, chat string) bool {
+	if strings.HasSuffix(chat, "@"+types.GroupServer) {
+		return groupFiltered(instance, chat)
 	}
-	return selected
+	return groupsOnly(instance)
 }
 
 func cleanHistorySyncState(id string) {

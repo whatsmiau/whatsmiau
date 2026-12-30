@@ -141,16 +141,16 @@ func TestUndecryptableDedupeExpiresAndStaysBounded(t *testing.T) {
 	}
 
 	var full undecryptableDedupe
-	for i := 0; i < undecryptableDedupeMax; i++ {
+	for i := 0; i < expiringCacheMax; i++ {
 		full.first(fmt.Sprintf("k%d", i), now.Add(time.Duration(i)*time.Millisecond))
 	}
 	if !full.first("new", now.Add(time.Minute)) {
 		t.Fatal("a new key is accepted when the cache is full")
 	}
-	if len(full.seen) != undecryptableDedupeMax {
-		t.Fatalf("cache size = %d, want %d", len(full.seen), undecryptableDedupeMax)
+	if len(full.entries) != expiringCacheMax {
+		t.Fatalf("cache size = %d, want %d", len(full.entries), expiringCacheMax)
 	}
-	if _, kept := full.seen["k0"]; kept {
+	if _, kept := full.entries["k0"]; kept {
 		t.Fatal("the oldest key is evicted first")
 	}
 	if full.first("k1", now.Add(time.Minute)) {

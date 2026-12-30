@@ -273,10 +273,10 @@ func TestGroupCallSignalHandledBeforeItsOffer(t *testing.T) {
 	meta := types.BasicCallMeta{From: testPN, CallID: "C", GroupJID: testGroup}
 	s.Handle("instance-1")(&events.CallOffer{BasicCallMeta: meta})
 	// The webhook is off, so only the synchronous step can have recorded it.
-	if !s.isGroupCall("instance-1", &WookCallData{CallID: "C"}) {
+	if _, isGroup := s.groupOfCall("instance-1", &WookCallData{CallID: "C"}); !isGroup {
 		t.Fatal("the group call was not recorded when the offer arrived")
 	}
-	if s.isGroupCall("instance-2", &WookCallData{CallID: "C"}) {
+	if _, isGroup := s.groupOfCall("instance-2", &WookCallData{CallID: "C"}); isGroup {
 		t.Fatal("the call leaked to another instance")
 	}
 }
@@ -342,8 +342,8 @@ func TestGroupCallIsRememberedForALongCall(t *testing.T) {
 	var calls groupCallCache
 	now := time.Now()
 	calls.remember("C", "", now)
-	_, before := calls.find("C", now.Add(groupCallTTL-time.Second))
-	_, after := calls.find("C", now.Add(groupCallTTL))
+	_, before := calls.get("C", now.Add(groupCallTTL-time.Second))
+	_, after := calls.get("C", now.Add(groupCallTTL))
 	if !before || after {
 		t.Fatal("the call must be remembered for groupCallTTL")
 	}

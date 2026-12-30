@@ -2,6 +2,7 @@ package whatsmiau
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -136,7 +137,11 @@ func TestGroupsAllowFiltersHistory(t *testing.T) {
 	for _, only := range []*bool{nil, &on} {
 		t.Run(fmt.Sprint("groupsOnly=", only != nil), func(t *testing.T) {
 			send := groupsOnlyService(t, only, testGroup.String())
-			got := send(history(50, testPN, unlistedGroup, testGroup))
+			event := history(50, testPN, unlistedGroup, testGroup)
+			got := send(event)
+			if slices.Contains(event.Data.Conversations, nil) {
+				t.Error("the event was changed")
+			}
 			if len(got) != 2 { // messages.set and contacts.upsert
 				t.Fatalf("sent %v, want 2", got)
 			}
@@ -172,6 +177,8 @@ func TestGroupsAllowFollowsTheGroupOfTheCall(t *testing.T) {
 	}{
 		{&events.CallOffer{BasicCallMeta: meta("A", testGroup)}, true, testGroup.String()},
 		{&events.CallTerminate{BasicCallMeta: meta("A", types.EmptyJID)}, true, testGroup.String()},
+		{&events.CallOfferNotice{BasicCallMeta: meta("A", types.EmptyJID), Type: "group"}, true, testGroup.String()},
+		{&events.CallTerminate{BasicCallMeta: meta("A", types.EmptyJID)}, true, testGroup.String()},
 		{&events.CallOffer{BasicCallMeta: meta("B", unlistedGroup)}, false, unlistedGroup.String()},
 		{&events.CallTerminate{BasicCallMeta: meta("B", types.EmptyJID)}, false, unlistedGroup.String()},
 		// The group is only known after the second signal.
@@ -194,19 +201,75 @@ func TestGroupsAllowFollowsTheGroupOfTheCall(t *testing.T) {
 	}
 }
 
+func TestGroupsAllowFiltersPushNames(t *testing.T) {
+	names := func(ids ...string) *events.HistorySync {
+		data := &waHistorySync.HistorySync{SyncType: waHistorySync.HistorySync_PUSH_NAME.Enum(), Progress: proto.Uint32(50)}
+		for _, id := range ids {
+			data.Pushnames = append(data.Pushnames, &waHistorySync.Pushname{ID: proto.String(id), Pushname: proto.String("name")})
+		}
+		return &events.HistorySync{Data: data}
+	}
+	all := names(testPN.String(), unlistedGroup.String(), testGroup.String())
+	for _, listed := range []bool{false, true} {
+		var list []string
+		if listed {
+			list = []string{testGroup.String()}
+		}
+		send := groupsOnlyService(t, nil, list...)
+		got := strings.Join(send(all), "")
+		if !strings.Contains(got, testPN.User) || !strings.Contains(got, testGroup.String()) || strings.Contains(got, unlistedGroup.String()) == listed {
+			t.Errorf("list=%v: sent %s", list, got)
+		}
+		if got := send(names(unlistedGroup.String())); len(got) == 0 != listed {
+			t.Errorf("list=%v, only the other group: sent %v", list, got)
+		}
+	}
+	on := true
+	if got := groupsOnlyService(t, &on, testGroup.String())(all); len(got) != 0 {
+		t.Errorf("groupsOnly sent %v", got)
+	}
+	if slices.Contains(all.Data.Pushnames, nil) {
+		t.Error("the event was changed")
+	}
+}
+
+// The group can be recorded by another signal while this one is being handled.
+func TestCallWithTheGroupIsAlwaysAGroupCall(t *testing.T) {
+	s := lidMappedService(t)
+	const calls = 5000
+	reading := make(chan struct{})
+	defer close(reading)
+	go func() {
+		for i := range calls {
+			<-reading
+			s.groupCalls.remember(groupCallKey("instance-1", fmt.Sprint(i)), testGroup.String(), time.Now())
+		}
+	}()
+	for i := range calls {
+		data := &WookCallData{CallID: fmt.Sprint(i)}
+		reading <- struct{}{}
+		for isGroup := false; !isGroup; {
+			var groupJID string
+			if groupJID, isGroup = s.groupOfCall("instance-1", data); isGroup != (groupJID != "") {
+				t.Fatalf("call %d: group %q, isGroup=%v", i, groupJID, isGroup)
+			}
+		}
+	}
+}
+
 func TestGroupCallCacheIsBounded(t *testing.T) {
 	var calls groupCallCache
 	now := time.Now()
-	for i := range groupCallMax + 1 {
+	for i := range expiringCacheMax + 1 {
 		calls.remember(fmt.Sprint(i), "", now.Add(time.Duration(i)))
 	}
-	_, oldest := calls.find("0", now)
-	_, second := calls.find("1", now)
-	if len(calls.calls) != groupCallMax || oldest || !second {
-		t.Fatalf("%d calls, oldest kept=%v, second kept=%v", len(calls.calls), oldest, second)
+	_, oldest := calls.get("0", now)
+	_, second := calls.get("1", now)
+	if len(calls.entries) != expiringCacheMax || oldest || !second {
+		t.Fatalf("%d calls, oldest kept=%v, second kept=%v", len(calls.entries), oldest, second)
 	}
 	calls.remember("new", "", now.Add(2*groupCallTTL))
-	if len(calls.calls) != 1 {
-		t.Fatalf("%d calls after they expired, want 1", len(calls.calls))
+	if len(calls.entries) != 1 {
+		t.Fatalf("%d calls after they expired, want 1", len(calls.entries))
 	}
 }

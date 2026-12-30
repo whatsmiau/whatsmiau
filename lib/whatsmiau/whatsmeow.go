@@ -63,7 +63,7 @@ type Whatsmiau struct {
 	undecryptableSeen undecryptableDedupe
 	// recoveredSeen keeps a recovered message to one messages.upsert (see recoveredDedupe).
 	recoveredSeen recoveredDedupe
-	// groupCalls keeps the recent group calls (see isGroupCall).
+	// groupCalls keeps the recent group calls (see groupOfCall).
 	groupCalls groupCallCache
 
 	// instanceReads holds the reads in progress of each instance, so that one
