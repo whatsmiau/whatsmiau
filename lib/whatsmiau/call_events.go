@@ -3,6 +3,7 @@ package whatsmiau
 import (
 	"context"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/verbeux-ai/whatsmiau/models"
@@ -99,14 +100,20 @@ func (s *Whatsmiau) handleCallTerminateEvent(id string, instance *models.Instanc
 	s.emitCallEvent(id, instance, data, event.Timestamp, eventMap)
 }
 
-const groupCallTTL = 24 * time.Hour
+const (
+	groupCallTTL = 24 * time.Hour
+	groupCallMax = 10000
+)
 
 func (s *Whatsmiau) emitCallEvent(id string, instance *models.Instance, data *WookCallData, timestamp time.Time, eventMap map[webhookConfigEvent]bool) {
 	if !eventMap[webhookConfigCall] {
 		return
 	}
 	data.IsGroup = s.isGroupCall(id, data)
-	if groupsOnly(instance) && !data.IsGroup {
+	if data.GroupJID == "" {
+		data.GroupJID, _ = s.groupCalls.find(groupCallKey(id, data.CallID), time.Now())
+	}
+	if data.IsGroup && groupFiltered(instance, data.GroupJID) || !data.IsGroup && groupsOnly(instance) {
 		return
 	}
 	if timestamp.IsZero() || timestamp.Unix() <= 0 {
@@ -129,7 +136,69 @@ func (s *Whatsmiau) emitCallEvent(id string, instance *models.Instance, data *Wo
 }
 
 func (s *Whatsmiau) isGroupCall(id string, data *WookCallData) bool {
-	return data.IsGroup || (data.CallID != "" && s.groupCalls.has(id+"|"+data.CallID, time.Now()))
+	if data.IsGroup {
+		return true
+	}
+	_, known := s.groupCalls.find(groupCallKey(id, data.CallID), time.Now())
+	return known
+}
+
+func groupCallKey(id, callID string) string {
+	return id + "|" + callID
+}
+
+type groupCallCache struct {
+	mu    sync.Mutex
+	calls map[string]groupCall
+}
+
+type groupCall struct {
+	groupJID string
+	expiry   time.Time
+}
+
+func (c *groupCallCache) find(key string, now time.Time) (groupJID string, known bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	call, ok := c.calls[key]
+	if !ok || !now.Before(call.expiry) {
+		return "", false
+	}
+	return call.groupJID, true
+}
+
+func (c *groupCallCache) remember(key, groupJID string, now time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.calls == nil {
+		c.calls = make(map[string]groupCall)
+	}
+	call, ok := c.calls[key]
+	if ok && now.Before(call.expiry) {
+		if call.groupJID == "" && groupJID != "" {
+			call.groupJID = groupJID
+			c.calls[key] = call
+		}
+		return
+	}
+	if !ok && len(c.calls) >= groupCallMax {
+		c.evict(now)
+	}
+	c.calls[key] = groupCall{groupJID: groupJID, expiry: now.Add(groupCallTTL)}
+}
+
+func (c *groupCallCache) evict(now time.Time) {
+	oldest := ""
+	for key, call := range c.calls {
+		if !now.Before(call.expiry) {
+			delete(c.calls, key)
+		} else if oldest == "" || call.expiry.Before(c.calls[oldest].expiry) {
+			oldest = key
+		}
+	}
+	if len(c.calls) >= groupCallMax {
+		delete(c.calls, oldest)
+	}
 }
 
 func (s *Whatsmiau) rememberGroupCall(id string, evt any) {
@@ -155,7 +224,7 @@ func (s *Whatsmiau) rememberGroupCall(id string, evt any) {
 	}
 	// Calls without an ID cannot be told apart.
 	if meta.CallID != "" && (groupNotice || !meta.GroupJID.IsEmpty()) {
-		s.groupCalls.first(id+"|"+meta.CallID, time.Now())
+		s.groupCalls.remember(groupCallKey(id, meta.CallID), callJIDString(meta.GroupJID), time.Now())
 	}
 }
 

@@ -484,7 +484,7 @@ func (s *Whatsmiau) handleMessageEvent(id string, instance *models.Instance, e *
 		return
 	}
 
-	if canIgnoreMessage(e) || canIgnoreGroup(e, instance) || outsideGroupsOnly(instance, e.Info.Chat) {
+	if canIgnoreMessage(e) || canIgnoreGroup(e, instance) || chatFiltered(instance, e.Info.Chat) {
 		return
 	}
 
@@ -540,7 +540,7 @@ func (s *Whatsmiau) handleMessageDeleteEvent(id string, instance *models.Instanc
 		return
 	}
 
-	if e.Info.Chat == types.StatusBroadcastJID || canIgnoreGroup(e, instance) || outsideGroupsOnly(instance, e.Info.Chat) {
+	if e.Info.Chat == types.StatusBroadcastJID || canIgnoreGroup(e, instance) || chatFiltered(instance, e.Info.Chat) {
 		return
 	}
 
@@ -629,7 +629,7 @@ func (s *Whatsmiau) handleMessageEditEvent(id string, instance *models.Instance,
 		return
 	}
 
-	if canIgnoreGroup(e, instance) || outsideGroupsOnly(instance, e.Info.Chat) {
+	if canIgnoreGroup(e, instance) || chatFiltered(instance, e.Info.Chat) {
 		return
 	}
 
@@ -692,7 +692,7 @@ func (s *Whatsmiau) handleReceiptEvent(id string, instance *models.Instance, e *
 		return
 	}
 
-	if canIgnoreGroup(e, instance) || outsideGroupsOnly(instance, e.Chat) {
+	if canIgnoreGroup(e, instance) || chatFiltered(instance, e.Chat) {
 		return
 	}
 
@@ -718,7 +718,7 @@ func (s *Whatsmiau) handleBusinessNameEvent(id string, instance *models.Instance
 		return
 	}
 
-	if outsideGroupsOnly(instance, e.JID) {
+	if chatFiltered(instance, e.JID) {
 		return
 	}
 
@@ -743,7 +743,7 @@ func (s *Whatsmiau) handleContactEvent(id string, instance *models.Instance, e *
 		return
 	}
 
-	if canIgnoreGroup(e, instance) || outsideGroupsOnly(instance, e.JID) {
+	if canIgnoreGroup(e, instance) || chatFiltered(instance, e.JID) {
 		return
 	}
 
@@ -768,7 +768,7 @@ func (s *Whatsmiau) handlePictureEvent(id string, instance *models.Instance, e *
 		return
 	}
 
-	if outsideGroupsOnly(instance, e.JID) {
+	if chatFiltered(instance, e.JID) {
 		return
 	}
 
@@ -803,8 +803,12 @@ func (s *Whatsmiau) handleHistorySyncEvent(id string, instance *models.Instance,
 	isLatest := progress >= 100
 
 	pushnames, conversations := e.Data.GetPushnames(), e.Data.GetConversations()
+	filtersChats := groupsOnly(instance) || len(instance.GroupsAllow) > 0
+	if filtersChats {
+		conversations = selectedConversations(instance, conversations)
+	}
 	if groupsOnly(instance) {
-		pushnames, conversations = nil, groupConversations(conversations)
+		pushnames = nil
 	}
 
 	if instance.SyncFullHistory && eventMap[webhookConfigMessagesSet] {
@@ -825,9 +829,9 @@ func (s *Whatsmiau) handleHistorySyncEvent(id string, instance *models.Instance,
 			}
 		}
 
-		// The last batch may hold only private chats. It is still sent, empty, or
+		// The last batch may hold only filtered chats. It is still sent, empty, or
 		// the webhook would never learn that the sync finished.
-		endsFiltered := isLatest && groupsOnly(instance) && len(e.Data.GetConversations()) > 0
+		endsFiltered := isLatest && filtersChats && len(e.Data.GetConversations()) > 0
 		if len(messages) > 0 || endsFiltered {
 			prog := int(progress)
 			wookEvent := &WookEvent[[]WookMessageData]{
@@ -868,14 +872,18 @@ func (s *Whatsmiau) handleHistorySyncEvent(id string, instance *models.Instance,
 	s.emit(wookData, instance.Webhook)
 }
 
-func groupConversations(conversations []*waHistorySync.Conversation) []*waHistorySync.Conversation {
-	var groups []*waHistorySync.Conversation
+func selectedConversations(instance *models.Instance, conversations []*waHistorySync.Conversation) []*waHistorySync.Conversation {
+	var selected []*waHistorySync.Conversation
 	for _, conversation := range conversations {
+		filtered := groupsOnly(instance)
 		if strings.HasSuffix(conversation.GetID(), "@"+types.GroupServer) {
-			groups = append(groups, conversation)
+			filtered = groupFiltered(instance, conversation.GetID())
+		}
+		if !filtered {
+			selected = append(selected, conversation)
 		}
 	}
-	return groups
+	return selected
 }
 
 func cleanHistorySyncState(id string) {
@@ -911,7 +919,7 @@ func (s *Whatsmiau) handleGroupInfoEvent(id string, instance *models.Instance, e
 		return
 	}
 
-	if instance.GroupsIgnore != nil && *instance.GroupsIgnore {
+	if instance.GroupsIgnore != nil && *instance.GroupsIgnore || chatFiltered(instance, e.JID) {
 		return
 	}
 
@@ -977,7 +985,7 @@ func (s *Whatsmiau) handleGroupParticipantsUpdateEvent(id string, instance *mode
 		return
 	}
 
-	if instance.GroupsIgnore != nil && *instance.GroupsIgnore {
+	if instance.GroupsIgnore != nil && *instance.GroupsIgnore || chatFiltered(instance, e.JID) {
 		return
 	}
 
@@ -1014,7 +1022,7 @@ func (s *Whatsmiau) handleJoinedGroupEvent(id string, instance *models.Instance,
 		return
 	}
 
-	if instance.GroupsIgnore != nil && *instance.GroupsIgnore {
+	if instance.GroupsIgnore != nil && *instance.GroupsIgnore || chatFiltered(instance, e.JID) {
 		return
 	}
 
@@ -1048,7 +1056,7 @@ func (s *Whatsmiau) handlePushNameEvent(id string, instance *models.Instance, e 
 		return
 	}
 
-	if canIgnoreGroup(e, instance) || outsideGroupsOnly(instance, e.JID) {
+	if canIgnoreGroup(e, instance) || chatFiltered(instance, e.JID) {
 		return
 	}
 

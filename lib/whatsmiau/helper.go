@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -470,8 +471,16 @@ func canIgnoreGroup(evt interface{}, instance *models.Instance) bool {
 	return strings.HasSuffix(jid, "@g.us")
 }
 
-func outsideGroupsOnly(instance *models.Instance, chat types.JID) bool {
-	return groupsOnly(instance) && chat.Server != types.GroupServer
+// chatFiltered reports whether groupsOnly or groupsAllow keeps the chat out of the webhook.
+func chatFiltered(instance *models.Instance, chat types.JID) bool {
+	if chat.Server != types.GroupServer {
+		return groupsOnly(instance)
+	}
+	return groupFiltered(instance, chat.ToNonAD().String())
+}
+
+func groupFiltered(instance *models.Instance, groupJID string) bool {
+	return len(instance.GroupsAllow) > 0 && !slices.Contains(instance.GroupsAllow, groupJID)
 }
 
 func groupsOnly(instance *models.Instance) bool {

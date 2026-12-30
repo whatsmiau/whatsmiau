@@ -8955,6 +8955,13 @@ const docTemplate = `{
                 "connected": {
                     "type": "boolean"
                 },
+                "groupsAllow": {
+                    "description": "JIDs of the only groups whose events are sent to the webhook. Empty sends every group.",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
                 "groupsIgnore": {
                     "type": "boolean"
                 },
@@ -9107,6 +9114,13 @@ const docTemplate = `{
                 "alwaysOnline": {
                     "type": "boolean"
                 },
+                "groupsAllow": {
+                    "description": "JIDs of the only groups whose events are sent to the webhook. Empty sends every group.",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
                 "groupsIgnore": {
                     "type": "boolean"
                 },
@@ -9165,6 +9179,13 @@ const docTemplate = `{
             "properties": {
                 "alwaysOnline": {
                     "type": "boolean"
+                },
+                "groupsAllow": {
+                    "description": "JIDs of the only groups whose events are sent to the webhook. Empty sends every group.",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
                 },
                 "groupsIgnore": {
                     "type": "boolean"
@@ -9490,6 +9511,13 @@ const docTemplate = `{
             "properties": {
                 "alwaysOnline": {
                     "type": "boolean"
+                },
+                "groupsAllow": {
+                    "description": "JIDs of the only groups whose events are sent to the webhook. Empty sends every group.",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
                 },
                 "groupsIgnore": {
                     "type": "boolean"
@@ -10997,6 +11025,13 @@ const docTemplate = `{
                 "alwaysOnline": {
                     "type": "boolean"
                 },
+                "groupsAllow": {
+                    "description": "JIDs of the only groups whose events are sent to the webhook. [] sends every group.",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
                 "groupsIgnore": {
                     "type": "boolean"
                 },
@@ -11057,6 +11092,13 @@ const docTemplate = `{
             "properties": {
                 "alwaysOnline": {
                     "type": "boolean"
+                },
+                "groupsAllow": {
+                    "description": "JIDs of the only groups whose events are sent to the webhook. Empty sends every group.",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
                 },
                 "groupsIgnore": {
                     "type": "boolean"

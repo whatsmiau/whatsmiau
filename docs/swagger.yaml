@@ -147,6 +147,12 @@ definitions:
         type: string
       connected:
         type: boolean
+      groupsAllow:
+        description: JIDs of the only groups whose events are sent to the webhook.
+          Empty sends every group.
+        items:
+          type: string
+        type: array
       groupsIgnore:
         type: boolean
       groupsOnly:
@@ -253,6 +259,12 @@ definitions:
     properties:
       alwaysOnline:
         type: boolean
+      groupsAllow:
+        description: JIDs of the only groups whose events are sent to the webhook.
+          Empty sends every group.
+        items:
+          type: string
+        type: array
       groupsIgnore:
         type: boolean
       groupsOnly:
@@ -292,6 +304,12 @@ definitions:
     properties:
       alwaysOnline:
         type: boolean
+      groupsAllow:
+        description: JIDs of the only groups whose events are sent to the webhook.
+          Empty sends every group.
+        items:
+          type: string
+        type: array
       groupsIgnore:
         type: boolean
       groupsOnly:
@@ -516,6 +534,12 @@ definitions:
     properties:
       alwaysOnline:
         type: boolean
+      groupsAllow:
+        description: JIDs of the only groups whose events are sent to the webhook.
+          Empty sends every group.
+        items:
+          type: string
+        type: array
       groupsIgnore:
         type: boolean
       groupsOnly:
@@ -1561,6 +1585,12 @@ definitions:
     properties:
       alwaysOnline:
         type: boolean
+      groupsAllow:
+        description: JIDs of the only groups whose events are sent to the webhook.
+          [] sends every group.
+        items:
+          type: string
+        type: array
       groupsIgnore:
         type: boolean
       groupsOnly:
@@ -1601,6 +1631,12 @@ definitions:
     properties:
       alwaysOnline:
         type: boolean
+      groupsAllow:
+        description: JIDs of the only groups whose events are sent to the webhook.
+          Empty sends every group.
+        items:
+          type: string
+        type: array
       groupsIgnore:
         type: boolean
       groupsOnly:

@@ -63,8 +63,8 @@ type Whatsmiau struct {
 	undecryptableSeen undecryptableDedupe
 	// recoveredSeen keeps a recovered message to one messages.upsert (see recoveredDedupe).
 	recoveredSeen recoveredDedupe
-	// groupCalls keeps the IDs of recent group calls (see isGroupCall).
-	groupCalls undecryptableDedupe
+	// groupCalls keeps the recent group calls (see isGroupCall).
+	groupCalls groupCallCache
 
 	// instanceReads holds the reads in progress of each instance, so that one
 	// started before an update does not put the old settings back in the cache.
@@ -229,7 +229,6 @@ func LoadMiau(ctx context.Context, container *sqlstore.Container) {
 		handlerSemaphore:  make(chan struct{}, env.Env.HandlerSemaphoreSize),
 		pendingSyncs:      xsync.NewMap[string, *pendingSyncWaiter](),
 		syncLocks:         xsync.NewMap[string, *sync.Mutex](),
-		groupCalls:        undecryptableDedupe{ttl: groupCallTTL},
 	}
 
 	go instance.startEmitter()

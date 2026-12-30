@@ -24,7 +24,7 @@ func (s *Whatsmiau) handleUndecryptableMessageEvent(id string, instance *models.
 	if e.Info.Chat == types.StatusBroadcastJID || e.Info.Chat.Server == types.BroadcastServer {
 		return
 	}
-	if canIgnoreGroup(&events.Message{Info: e.Info}, instance) || outsideGroupsOnly(instance, e.Info.Chat) {
+	if canIgnoreGroup(&events.Message{Info: e.Info}, instance) || chatFiltered(instance, e.Info.Chat) {
 		return
 	}
 	// One webhook per message: whatsmeow raises the event again on each failed retry.
@@ -86,7 +86,6 @@ const (
 type undecryptableDedupe struct {
 	mu   sync.Mutex
 	seen map[string]time.Time // key -> expiry
-	ttl  time.Duration        // undecryptableDedupeTTL when zero
 }
 
 // has reports whether key was recorded and has not expired, without recording it.
@@ -123,11 +122,7 @@ func (d *undecryptableDedupe) first(key string, now time.Time) bool {
 			delete(d.seen, oldestKey)
 		}
 	}
-	ttl := d.ttl
-	if ttl == 0 {
-		ttl = undecryptableDedupeTTL
-	}
-	d.seen[key] = now.Add(ttl)
+	d.seen[key] = now.Add(undecryptableDedupeTTL)
 	return true
 }
 

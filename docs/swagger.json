@@ -214,6 +214,13 @@
                 "connected": {
                     "type": "boolean"
                 },
+                "groupsAllow": {
+                    "description": "JIDs of the only groups whose events are sent to the webhook. Empty sends every group.",
+                    "items": {
+                        "type": "string"
+                    },
+                    "type": "array"
+                },
                 "groupsIgnore": {
                     "type": "boolean"
                 },
@@ -366,6 +373,13 @@
                 "alwaysOnline": {
                     "type": "boolean"
                 },
+                "groupsAllow": {
+                    "description": "JIDs of the only groups whose events are sent to the webhook. Empty sends every group.",
+                    "items": {
+                        "type": "string"
+                    },
+                    "type": "array"
+                },
                 "groupsIgnore": {
                     "type": "boolean"
                 },
@@ -424,6 +438,13 @@
             "properties": {
                 "alwaysOnline": {
                     "type": "boolean"
+                },
+                "groupsAllow": {
+                    "description": "JIDs of the only groups whose events are sent to the webhook. Empty sends every group.",
+                    "items": {
+                        "type": "string"
+                    },
+                    "type": "array"
                 },
                 "groupsIgnore": {
                     "type": "boolean"
@@ -749,6 +770,13 @@
             "properties": {
                 "alwaysOnline": {
                     "type": "boolean"
+                },
+                "groupsAllow": {
+                    "description": "JIDs of the only groups whose events are sent to the webhook. Empty sends every group.",
+                    "items": {
+                        "type": "string"
+                    },
+                    "type": "array"
                 },
                 "groupsIgnore": {
                     "type": "boolean"
@@ -2256,6 +2284,13 @@
                 "alwaysOnline": {
                     "type": "boolean"
                 },
+                "groupsAllow": {
+                    "description": "JIDs of the only groups whose events are sent to the webhook. [] sends every group.",
+                    "items": {
+                        "type": "string"
+                    },
+                    "type": "array"
+                },
                 "groupsIgnore": {
                     "type": "boolean"
                 },
@@ -2316,6 +2351,13 @@
             "properties": {
                 "alwaysOnline": {
                     "type": "boolean"
+                },
+                "groupsAllow": {
+                    "description": "JIDs of the only groups whose events are sent to the webhook. Empty sends every group.",
+                    "items": {
+                        "type": "string"
+                    },
+                    "type": "array"
                 },
                 "groupsIgnore": {
                     "type": "boolean"
