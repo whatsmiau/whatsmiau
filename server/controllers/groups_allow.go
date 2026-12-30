@@ -7,7 +7,7 @@ import (
 	"strings"
 )
 
-const maxGroupsAllow = 1000
+const maxGroupsAllow = 100
 
 var groupJIDPattern = regexp.MustCompile(`^[0-9]+(-[0-9]+)?@g\.us$`)
 
