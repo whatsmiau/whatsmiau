@@ -8955,6 +8955,13 @@ const docTemplate = `{
                 "connected": {
                     "type": "boolean"
                 },
+                "groupsAllow": {
+                    "description": "JIDs of the only groups whose events are sent to the webhook, up to 100. Empty sends every group. While it has a group, no group call is sent and messages of other groups are not marked as read automatically. Cannot be combined with groupsIgnore.",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
                 "groupsIgnore": {
                     "type": "boolean"
                 },
@@ -9107,6 +9114,13 @@ const docTemplate = `{
                 "alwaysOnline": {
                     "type": "boolean"
                 },
+                "groupsAllow": {
+                    "description": "JIDs of the only groups whose events are sent to the webhook, up to 100. Empty sends every group. While it has a group, no group call is sent and messages of other groups are not marked as read automatically. Cannot be combined with groupsIgnore.",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
                 "groupsIgnore": {
                     "type": "boolean"
                 },
@@ -9165,6 +9179,13 @@ const docTemplate = `{
             "properties": {
                 "alwaysOnline": {
                     "type": "boolean"
+                },
+                "groupsAllow": {
+                    "description": "JIDs of the only groups whose events are sent to the webhook, up to 100. Empty sends every group. While it has a group, no group call is sent and messages of other groups are not marked as read automatically. Cannot be combined with groupsIgnore.",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
                 },
                 "groupsIgnore": {
                     "type": "boolean"
@@ -9490,6 +9511,13 @@ const docTemplate = `{
             "properties": {
                 "alwaysOnline": {
                     "type": "boolean"
+                },
+                "groupsAllow": {
+                    "description": "JIDs of the only groups whose events are sent to the webhook, up to 100. Empty sends every group. While it has a group, no group call is sent and messages of other groups are not marked as read automatically. Cannot be combined with groupsIgnore.",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
                 },
                 "groupsIgnore": {
                     "type": "boolean"
@@ -10997,6 +11025,13 @@ const docTemplate = `{
                 "alwaysOnline": {
                     "type": "boolean"
                 },
+                "groupsAllow": {
+                    "description": "JIDs of the only groups whose events are sent to the webhook, up to 100. Omit it or send null to keep the current list; [] sends every group. While it has a group, no group call is sent and messages of other groups are not marked as read automatically. Cannot be combined with groupsIgnore.",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
                 "groupsIgnore": {
                     "type": "boolean"
                 },
@@ -11057,6 +11092,13 @@ const docTemplate = `{
             "properties": {
                 "alwaysOnline": {
                     "type": "boolean"
+                },
+                "groupsAllow": {
+                    "description": "JIDs of the only groups whose events are sent to the webhook, up to 100. Empty sends every group. While it has a group, no group call is sent and messages of other groups are not marked as read automatically. Cannot be combined with groupsIgnore.",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
                 },
                 "groupsIgnore": {
                     "type": "boolean"

@@ -26,14 +26,14 @@ var testGroup = types.NewJID("120363000000000001", types.GroupServer)
 
 // groupsOnlyService returns a function that runs an event through Handle and
 // lists the webhooks it produced.
-func groupsOnlyService(t *testing.T, groupsOnly *bool) func(any) []string {
+func groupsOnlyService(t *testing.T, groupsOnly *bool, groupsAllow ...string) func(any) []string {
 	t.Helper()
 	s := lidMappedService(t)
 	s.instanceCache = xsync.NewMap[string, models.Instance]()
 	s.handlerSemaphore = make(chan struct{}, 1)
 	enabled := true
 	s.instanceCache.Store("instance-1", models.Instance{
-		ID: "instance-1", GroupsOnly: groupsOnly, SyncFullHistory: true, RemoteJID: "5511777777777@s.whatsapp.net",
+		ID: "instance-1", GroupsOnly: groupsOnly, GroupsAllow: groupsAllow, SyncFullHistory: true, RemoteJID: "5511777777777@s.whatsapp.net",
 		Webhook: models.InstanceWebhook{Enabled: &enabled, Url: "https://webhook.example", Events: []string{
 			"MESSAGES_UPSERT", "MESSAGES_UPDATE", "MESSAGES_DELETE", "MESSAGES_EDITED", "MESSAGES_SET", "MESSAGES_UNDECRYPTABLE",
 			"CONTACTS_UPSERT", "GROUP_PARTICIPANTS_UPDATE", "CONNECTION_UPDATE", "CALL",

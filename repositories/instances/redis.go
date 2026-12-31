@@ -23,7 +23,7 @@ var ErrorAlreadyExists = errors.New("instance already exists")
 
 // ErrUpdateConflict means other updates kept changing the instance. Nothing was saved.
 var ErrUpdateConflict = errors.New("the instance is being changed by other requests, try again")
-var ErrGroupOptionsConflict = errors.New("groupsIgnore and groupsOnly cannot be enabled together")
+var ErrGroupOptionsConflict = errors.New("groupsIgnore cannot be enabled together with groupsOnly or groupsAllow")
 
 type RedisInstance struct {
 	db *redis.Client
@@ -151,8 +151,12 @@ func mergeUpdate(oldInstance models.Instance, toUpdate *models.Instance) (*model
 		oldInstance.GroupsOnly = toUpdate.GroupsOnly
 	}
 
+	if toUpdate.GroupsAllow != nil {
+		oldInstance.GroupsAllow = toUpdate.GroupsAllow
+	}
+
 	// Checked on the merged value: a partial update may bring only one of them.
-	if (toUpdate.GroupsIgnore != nil || toUpdate.GroupsOnly != nil) && oldInstance.GroupOptionsConflict() {
+	if (toUpdate.GroupsIgnore != nil || toUpdate.GroupsOnly != nil || toUpdate.GroupsAllow != nil) && oldInstance.GroupOptionsConflict() {
 		return nil, ErrGroupOptionsConflict
 	}
 

@@ -147,6 +147,14 @@ definitions:
         type: string
       connected:
         type: boolean
+      groupsAllow:
+        description: JIDs of the only groups whose events are sent to the webhook,
+          up to 100. Empty sends every group. While it has a group, no group call
+          is sent and messages of other groups are not marked as read automatically.
+          Cannot be combined with groupsIgnore.
+        items:
+          type: string
+        type: array
       groupsIgnore:
         type: boolean
       groupsOnly:
@@ -253,6 +261,14 @@ definitions:
     properties:
       alwaysOnline:
         type: boolean
+      groupsAllow:
+        description: JIDs of the only groups whose events are sent to the webhook,
+          up to 100. Empty sends every group. While it has a group, no group call
+          is sent and messages of other groups are not marked as read automatically.
+          Cannot be combined with groupsIgnore.
+        items:
+          type: string
+        type: array
       groupsIgnore:
         type: boolean
       groupsOnly:
@@ -292,6 +308,14 @@ definitions:
     properties:
       alwaysOnline:
         type: boolean
+      groupsAllow:
+        description: JIDs of the only groups whose events are sent to the webhook,
+          up to 100. Empty sends every group. While it has a group, no group call
+          is sent and messages of other groups are not marked as read automatically.
+          Cannot be combined with groupsIgnore.
+        items:
+          type: string
+        type: array
       groupsIgnore:
         type: boolean
       groupsOnly:
@@ -516,6 +540,14 @@ definitions:
     properties:
       alwaysOnline:
         type: boolean
+      groupsAllow:
+        description: JIDs of the only groups whose events are sent to the webhook,
+          up to 100. Empty sends every group. While it has a group, no group call
+          is sent and messages of other groups are not marked as read automatically.
+          Cannot be combined with groupsIgnore.
+        items:
+          type: string
+        type: array
       groupsIgnore:
         type: boolean
       groupsOnly:
@@ -1561,6 +1593,14 @@ definitions:
     properties:
       alwaysOnline:
         type: boolean
+      groupsAllow:
+        description: JIDs of the only groups whose events are sent to the webhook,
+          up to 100. Omit it or send null to keep the current list; [] sends every
+          group. While it has a group, no group call is sent and messages of other
+          groups are not marked as read automatically. Cannot be combined with groupsIgnore.
+        items:
+          type: string
+        type: array
       groupsIgnore:
         type: boolean
       groupsOnly:
@@ -1601,6 +1641,14 @@ definitions:
     properties:
       alwaysOnline:
         type: boolean
+      groupsAllow:
+        description: JIDs of the only groups whose events are sent to the webhook,
+          up to 100. Empty sends every group. While it has a group, no group call
+          is sent and messages of other groups are not marked as read automatically.
+          Cannot be combined with groupsIgnore.
+        items:
+          type: string
+        type: array
       groupsIgnore:
         type: boolean
       groupsOnly:

@@ -69,6 +69,12 @@ func (s *Instance) Create(ctx echo.Context) error {
 	}
 	request.RemoteJID = ""
 
+	groupsAllow, err := normalizeGroupsAllow(request.GroupsAllow)
+	if err != nil {
+		return utils.HTTPFail(ctx, http.StatusBadRequest, err, err.Error())
+	}
+	request.GroupsAllow = groupsAllow
+
 	if err := validateWebhookHeaders(request.Instance.Webhook.Headers); err != nil {
 		return utils.HTTPFail(ctx, http.StatusBadRequest, err, err.Error())
 	}
@@ -146,10 +152,16 @@ func (s *Instance) Update(ctx echo.Context) error {
 		return utils.HTTPFail(ctx, http.StatusBadRequest, err, "invalid request body")
 	}
 
+	groupsAllow, err := normalizeGroupsAllow(request.GroupsAllow)
+	if err != nil {
+		return utils.HTTPFail(ctx, http.StatusBadRequest, err, err.Error())
+	}
+
 	c := ctx.Request().Context()
 
 	toUpdate := &models.Instance{
-		ID: request.ID,
+		ID:          request.ID,
+		GroupsAllow: groupsAllow,
 		Webhook: models.InstanceWebhook{
 			Enabled: request.Webhook.Enabled,
 			Url:     request.Webhook.URL,

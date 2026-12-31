@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -472,7 +473,7 @@ func (s *Whatsmiau) handleMessageEvent(id string, instance *models.Instance, e *
 		}
 	}
 
-	if instance.ReadMessages != nil && *instance.ReadMessages && !e.Info.IsFromMe && !statusFrame {
+	if instance.ReadMessages != nil && *instance.ReadMessages && !e.Info.IsFromMe && !statusFrame && !outsideGroupsAllow(instance, e.Info.Chat) {
 		if client, ok := s.clients.Load(id); ok {
 			if err := client.MarkRead(context.Background(), []types.MessageID{e.Info.ID}, e.Info.Timestamp, e.Info.Chat, e.Info.Sender); err != nil {
 				zap.L().Error("failed to mark message as read", zap.String("instance", id), zap.Error(err))
@@ -484,7 +485,7 @@ func (s *Whatsmiau) handleMessageEvent(id string, instance *models.Instance, e *
 		return
 	}
 
-	if canIgnoreMessage(e) || canIgnoreGroup(e, instance) || outsideGroupsOnly(instance, e.Info.Chat) {
+	if canIgnoreMessage(e) || canIgnoreGroup(e, instance) || chatFiltered(instance, e.Info.Chat) {
 		return
 	}
 
@@ -540,13 +541,13 @@ func (s *Whatsmiau) handleMessageDeleteEvent(id string, instance *models.Instanc
 		return
 	}
 
-	if e.Info.Chat == types.StatusBroadcastJID || canIgnoreGroup(e, instance) || outsideGroupsOnly(instance, e.Info.Chat) {
+	if e.Info.Chat == types.StatusBroadcastJID || canIgnoreGroup(e, instance) || chatFiltered(instance, e.Info.Chat) {
 		return
 	}
 
 	pm := e.Message.GetProtocolMessage()
 	pKey := pm.GetKey()
-	if pKey == nil {
+	if pKey == nil || keyOutsideGroupsAllow(instance, pKey.GetRemoteJID()) {
 		return
 	}
 
@@ -629,12 +630,12 @@ func (s *Whatsmiau) handleMessageEditEvent(id string, instance *models.Instance,
 		return
 	}
 
-	if canIgnoreGroup(e, instance) || outsideGroupsOnly(instance, e.Info.Chat) {
+	if canIgnoreGroup(e, instance) || chatFiltered(instance, e.Info.Chat) {
 		return
 	}
 
 	originalKey, editedMsg := s.resolveEditContent(id, e)
-	if originalKey == nil || editedMsg == nil {
+	if originalKey == nil || editedMsg == nil || keyOutsideGroupsAllow(instance, originalKey.RemoteJid) {
 		return
 	}
 
@@ -692,7 +693,7 @@ func (s *Whatsmiau) handleReceiptEvent(id string, instance *models.Instance, e *
 		return
 	}
 
-	if canIgnoreGroup(e, instance) || outsideGroupsOnly(instance, e.Chat) {
+	if canIgnoreGroup(e, instance) || chatFiltered(instance, e.Chat) {
 		return
 	}
 
@@ -718,7 +719,7 @@ func (s *Whatsmiau) handleBusinessNameEvent(id string, instance *models.Instance
 		return
 	}
 
-	if outsideGroupsOnly(instance, e.JID) {
+	if nameFiltered(instance, e.JID, e.Message) {
 		return
 	}
 
@@ -743,7 +744,7 @@ func (s *Whatsmiau) handleContactEvent(id string, instance *models.Instance, e *
 		return
 	}
 
-	if canIgnoreGroup(e, instance) || outsideGroupsOnly(instance, e.JID) {
+	if canIgnoreGroup(e, instance) || chatFiltered(instance, e.JID) {
 		return
 	}
 
@@ -768,7 +769,7 @@ func (s *Whatsmiau) handlePictureEvent(id string, instance *models.Instance, e *
 		return
 	}
 
-	if outsideGroupsOnly(instance, e.JID) {
+	if chatFiltered(instance, e.JID) {
 		return
 	}
 
@@ -803,15 +804,21 @@ func (s *Whatsmiau) handleHistorySyncEvent(id string, instance *models.Instance,
 	isLatest := progress >= 100
 
 	pushnames, conversations := e.Data.GetPushnames(), e.Data.GetConversations()
-	if groupsOnly(instance) {
-		pushnames, conversations = nil, groupConversations(conversations)
+	filtersChats := groupsOnly(instance) || len(instance.GroupsAllow) > 0
+	if filtersChats {
+		conversations = slices.DeleteFunc(slices.Clone(conversations), func(c *waHistorySync.Conversation) bool {
+			return historyChatFiltered(instance, c.GetID())
+		})
+		pushnames = slices.DeleteFunc(slices.Clone(pushnames), func(p *waHistorySync.Pushname) bool {
+			return groupsOnly(instance) || historyChatFiltered(instance, p.GetID())
+		})
 	}
 
 	if instance.SyncFullHistory && eventMap[webhookConfigMessagesSet] {
 		messages := []WookMessageData{}
 		for _, conv := range conversations {
 			for _, msg := range conv.GetMessages() {
-				if msg.Message == nil || msg.Message.Message == nil {
+				if msg.Message == nil || msg.Message.Message == nil || keyOutsideGroupsAllow(instance, msg.Message.GetKey().GetRemoteJID()) {
 					continue
 				}
 
@@ -825,9 +832,9 @@ func (s *Whatsmiau) handleHistorySyncEvent(id string, instance *models.Instance,
 			}
 		}
 
-		// The last batch may hold only private chats. It is still sent, empty, or
+		// The last batch may hold only filtered chats. It is still sent, empty, or
 		// the webhook would never learn that the sync finished.
-		endsFiltered := isLatest && groupsOnly(instance) && len(e.Data.GetConversations()) > 0
+		endsFiltered := isLatest && filtersChats && len(e.Data.GetConversations()) > 0
 		if len(messages) > 0 || endsFiltered {
 			prog := int(progress)
 			wookEvent := &WookEvent[[]WookMessageData]{
@@ -868,14 +875,11 @@ func (s *Whatsmiau) handleHistorySyncEvent(id string, instance *models.Instance,
 	s.emit(wookData, instance.Webhook)
 }
 
-func groupConversations(conversations []*waHistorySync.Conversation) []*waHistorySync.Conversation {
-	var groups []*waHistorySync.Conversation
-	for _, conversation := range conversations {
-		if strings.HasSuffix(conversation.GetID(), "@"+types.GroupServer) {
-			groups = append(groups, conversation)
-		}
+func historyChatFiltered(instance *models.Instance, chat string) bool {
+	if strings.HasSuffix(chat, "@"+types.GroupServer) {
+		return groupFiltered(instance, chat)
 	}
-	return groups
+	return groupsOnly(instance)
 }
 
 func cleanHistorySyncState(id string) {
@@ -911,7 +915,7 @@ func (s *Whatsmiau) handleGroupInfoEvent(id string, instance *models.Instance, e
 		return
 	}
 
-	if instance.GroupsIgnore != nil && *instance.GroupsIgnore {
+	if instance.GroupsIgnore != nil && *instance.GroupsIgnore || chatFiltered(instance, e.JID) {
 		return
 	}
 
@@ -977,7 +981,7 @@ func (s *Whatsmiau) handleGroupParticipantsUpdateEvent(id string, instance *mode
 		return
 	}
 
-	if instance.GroupsIgnore != nil && *instance.GroupsIgnore {
+	if instance.GroupsIgnore != nil && *instance.GroupsIgnore || chatFiltered(instance, e.JID) {
 		return
 	}
 
@@ -1014,7 +1018,7 @@ func (s *Whatsmiau) handleJoinedGroupEvent(id string, instance *models.Instance,
 		return
 	}
 
-	if instance.GroupsIgnore != nil && *instance.GroupsIgnore {
+	if instance.GroupsIgnore != nil && *instance.GroupsIgnore || chatFiltered(instance, e.JID) {
 		return
 	}
 
@@ -1048,7 +1052,7 @@ func (s *Whatsmiau) handlePushNameEvent(id string, instance *models.Instance, e 
 		return
 	}
 
-	if canIgnoreGroup(e, instance) || outsideGroupsOnly(instance, e.JID) {
+	if canIgnoreGroup(e, instance) || nameFiltered(instance, e.JID, e.Message) {
 		return
 	}
 

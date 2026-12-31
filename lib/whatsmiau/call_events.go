@@ -16,6 +16,7 @@ import (
 func (s *Whatsmiau) handleCallOfferEvent(id string, instance *models.Instance, event *events.CallOffer, eventMap map[webhookConfigEvent]bool) {
 	media, isVideo := callMediaFromOffer(event.Data)
 	data := newWookCallData(event.BasicCallMeta, "offer")
+	data.IsGroup = data.IsGroup || isGroupOffer(event.Data)
 	data.Media = media
 	data.IsVideo = isVideo
 	data.RemotePlatform = event.RemotePlatform
@@ -56,7 +57,7 @@ func (s *Whatsmiau) handleCallOfferEvent(id string, instance *models.Instance, e
 func (s *Whatsmiau) handleCallOfferNoticeEvent(id string, instance *models.Instance, event *events.CallOfferNotice, eventMap map[webhookConfigEvent]bool) {
 	data := newWookCallData(event.BasicCallMeta, "offer")
 	data.Media = event.Media
-	data.IsGroup = data.IsGroup || event.Type == "group"
+	data.IsGroup = data.IsGroup || event.Type == "group" || isGroupOffer(event.Data)
 	if event.Media == "audio" || event.Media == "video" {
 		isVideo := event.Media == "video"
 		data.IsVideo = &isVideo
@@ -106,7 +107,7 @@ func (s *Whatsmiau) emitCallEvent(id string, instance *models.Instance, data *Wo
 		return
 	}
 	data.IsGroup = s.isGroupCall(id, data)
-	if groupsOnly(instance) && !data.IsGroup {
+	if callFiltered(instance, data.IsGroup) {
 		return
 	}
 	if timestamp.IsZero() || timestamp.Unix() <= 0 {
@@ -128,18 +129,28 @@ func (s *Whatsmiau) emitCallEvent(id string, instance *models.Instance, data *Wo
 	s.emit(wookEvent, instance.Webhook)
 }
 
+// callFiltered silences every group call while groupsAllow has a group, even of a listed one. A signal
+// that does not say its origin is taken as a direct call, so after a restart the end of a group call in
+// progress can still be sent. That is on purpose: dropping it would also drop the direct calls.
+func callFiltered(instance *models.Instance, isGroup bool) bool {
+	if isGroup {
+		return len(instance.GroupsAllow) > 0
+	}
+	return groupsOnly(instance)
+}
+
 func (s *Whatsmiau) isGroupCall(id string, data *WookCallData) bool {
 	return data.IsGroup || (data.CallID != "" && s.groupCalls.has(id+"|"+data.CallID, time.Now()))
 }
 
 func (s *Whatsmiau) rememberGroupCall(id string, evt any) {
 	var meta types.BasicCallMeta
-	groupNotice := false
+	saysGroup := false
 	switch e := evt.(type) {
 	case *events.CallOfferNotice:
-		meta, groupNotice = e.BasicCallMeta, e.Type == "group"
+		meta, saysGroup = e.BasicCallMeta, e.Type == "group" || isGroupOffer(e.Data)
 	case *events.CallOffer:
-		meta = e.BasicCallMeta
+		meta, saysGroup = e.BasicCallMeta, isGroupOffer(e.Data)
 	case *events.CallPreAccept:
 		meta = e.BasicCallMeta
 	case *events.CallAccept:
@@ -154,9 +165,18 @@ func (s *Whatsmiau) rememberGroupCall(id string, evt any) {
 		meta = e.BasicCallMeta
 	}
 	// Calls without an ID cannot be told apart.
-	if meta.CallID != "" && (groupNotice || !meta.GroupJID.IsEmpty()) {
+	if meta.CallID != "" && (saysGroup || !meta.GroupJID.IsEmpty()) {
 		s.groupCalls.first(id+"|"+meta.CallID, time.Now())
 	}
+}
+
+// isGroupOffer recognizes a group call that comes as a regular offer, which may not say the group.
+func isGroupOffer(offer *waBinary.Node) bool {
+	if offer == nil {
+		return false
+	}
+	_, isGroup := offer.GetOptionalChildByTag("group_info")
+	return isGroup
 }
 
 func newWookCallData(meta types.BasicCallMeta, status string) *WookCallData {
