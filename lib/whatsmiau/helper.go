@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -470,8 +471,32 @@ func canIgnoreGroup(evt interface{}, instance *models.Instance) bool {
 	return strings.HasSuffix(jid, "@g.us")
 }
 
-func outsideGroupsOnly(instance *models.Instance, chat types.JID) bool {
-	return groupsOnly(instance) && chat.Server != types.GroupServer
+// chatFiltered reports whether groupsOnly or groupsAllow keeps the chat out of the webhook.
+func chatFiltered(instance *models.Instance, chat types.JID) bool {
+	if chat.Server != types.GroupServer {
+		return groupsOnly(instance)
+	}
+	return outsideGroupsAllow(instance, chat)
+}
+
+func outsideGroupsAllow(instance *models.Instance, chat types.JID) bool {
+	return chat.Server == types.GroupServer && groupFiltered(instance, chat.ToNonAD().String())
+}
+
+// keyOutsideGroupsAllow checks the chat inside a message key. The sender writes the key of a delete or an
+// edit, so it may name another group than the one the event came from.
+func keyOutsideGroupsAllow(instance *models.Instance, remoteJID string) bool {
+	return strings.HasSuffix(remoteJID, "@"+types.GroupServer) && groupFiltered(instance, remoteJID)
+}
+
+// nameFiltered also checks the message that brought the name: the event only has the JID of the person,
+// even when the name was seen in a group. The names of a history sync do not say where they come from.
+func nameFiltered(instance *models.Instance, person types.JID, message *types.MessageInfo) bool {
+	return chatFiltered(instance, person) || message != nil && outsideGroupsAllow(instance, message.Chat)
+}
+
+func groupFiltered(instance *models.Instance, groupJID string) bool {
+	return len(instance.GroupsAllow) > 0 && !slices.Contains(instance.GroupsAllow, groupJID)
 }
 
 func groupsOnly(instance *models.Instance) bool {

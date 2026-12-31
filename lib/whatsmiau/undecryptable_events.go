@@ -24,7 +24,7 @@ func (s *Whatsmiau) handleUndecryptableMessageEvent(id string, instance *models.
 	if e.Info.Chat == types.StatusBroadcastJID || e.Info.Chat.Server == types.BroadcastServer {
 		return
 	}
-	if canIgnoreGroup(&events.Message{Info: e.Info}, instance) || outsideGroupsOnly(instance, e.Info.Chat) {
+	if canIgnoreGroup(&events.Message{Info: e.Info}, instance) || chatFiltered(instance, e.Info.Chat) {
 		return
 	}
 	// One webhook per message: whatsmeow raises the event again on each failed retry.

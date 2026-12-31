@@ -6,6 +6,7 @@ type Instance struct {
 	MsgCall         *string         `json:"msgCall,omitempty"`
 	GroupsIgnore    *bool           `json:"groupsIgnore,omitempty"`
 	GroupsOnly      *bool           `json:"groupsOnly,omitempty"`
+	GroupsAllow     []string        `json:"groupsAllow,omitempty"` // JIDs of the only groups whose events are sent to the webhook, up to 100. Empty sends every group. While it has a group, no group call is sent and messages of other groups are not marked as read automatically. Cannot be combined with groupsIgnore.
 	AlwaysOnline    *bool           `json:"alwaysOnline,omitempty"`
 	ReadMessages    *bool           `json:"readMessages,omitempty"`
 	SyncFullHistory bool            `json:"syncFullHistory,omitempty"`
@@ -32,5 +33,7 @@ type InstanceWebhook struct {
 }
 
 func (i *Instance) GroupOptionsConflict() bool {
-	return i.GroupsIgnore != nil && *i.GroupsIgnore && i.GroupsOnly != nil && *i.GroupsOnly
+	ignore := i.GroupsIgnore != nil && *i.GroupsIgnore
+	only := i.GroupsOnly != nil && *i.GroupsOnly
+	return ignore && (only || len(i.GroupsAllow) > 0)
 }
